@@ -262,6 +262,13 @@ def _concat_segments_and_mux(
     }
 
 
+COMPARISON_LAYOUTS: dict[str, dict[str, int]] = {
+    "540p": {"panel_w": 960, "panel_h": 540, "out_w": 1920, "out_h": 540, "font_size": 24, "crf": 16},
+    "1080p": {"panel_w": 960, "panel_h": 540, "out_w": 1920, "out_h": 1080, "font_size": 28, "crf": 14},
+    "4k": {"panel_w": 1920, "panel_h": 1080, "out_w": 3840, "out_h": 2160, "font_size": 48, "crf": 12},
+}
+
+
 def _build_side_by_side_comparison(
     cfg: RuntimeConfig,
     source_video: Path,
@@ -269,16 +276,33 @@ def _build_side_by_side_comparison(
     out_path: Path,
     *,
     fps_str: str,
+    layout: str = "540p",
 ) -> Path:
-    """Create a 1920x540 (two 960x540 panels) side-by-side comparison video with original audio."""
+    """Create a side-by-side comparison video (`540p` 1920x540, `1080p` 1920x1080, or `4k` 3840x2160 dual-1080p)."""
+    key = layout.strip().lower()
+    if key not in COMPARISON_LAYOUTS:
+        raise ValueError(f"Unsupported comparison layout '{layout}'; choose one of {list(COMPARISON_LAYOUTS)}")
+    spec = COMPARISON_LAYOUTS[key]
+    pw, ph = spec["panel_w"], spec["panel_h"]
+    ow, oh = spec["out_w"], spec["out_h"]
+    fs = spec["font_size"]
+    crf = spec["crf"]
+
     font_opt = f":fontfile='{_escape_drawtext_path(cfg.font_path)}'" if cfg.font_path else ""
+    stack_chain = "[left][right]hstack=inputs=2"
+    if oh > ph:
+        y_off = (oh - ph) // 2
+        stack_chain += f",pad={ow}:{oh}:0:{y_off}:color=#0f131a"
+    stack_chain += "[v]"
+
     fc = (
-        f"[0:v]scale=960:540:flags=lanczos,setsar=1,"
-        f"drawtext=text='ORIGINAL'{font_opt}:x=20:y=16:fontsize=24:fontcolor=white:box=1:boxcolor=black@0.55[left];"
-        f"[1:v]scale=960:540:flags=lanczos,setsar=1,"
-        f"drawtext=text='AI GIRL OP'{font_opt}:x=20:y=16:fontsize=24:fontcolor=#8fe0ff:box=1:boxcolor=black@0.55[right];"
-        "[left][right]hstack=inputs=2[v]"
+        f"[0:v]scale={pw}:{ph}:flags=lanczos,setsar=1,"
+        f"drawtext=text='ORIGINAL'{font_opt}:x=24:y=20:fontsize={fs}:fontcolor=white:box=1:boxcolor=black@0.55[left];"
+        f"[1:v]scale={pw}:{ph}:flags=lanczos,setsar=1,"
+        f"drawtext=text='AI GIRL OP'{font_opt}:x=24:y=20:fontsize={fs}:fontcolor=#8fe0ff:box=1:boxcolor=black@0.55[right];"
+        f"{stack_chain}"
     )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     cmd: list[Any] = [
         cfg.ffmpeg_bin,
         "-v",
@@ -305,9 +329,15 @@ def _build_side_by_side_comparison(
             "-c:v",
             "libx264",
             "-crf",
-            "16",
+            str(crf),
             "-pix_fmt",
             "yuv420p",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
             "-shortest",
             "-movflags",
             "+faststart",
@@ -316,6 +346,58 @@ def _build_side_by_side_comparison(
     )
     run_cmd(cmd)
     return out_path
+
+
+def build_comparison_video(
+    cfg: RuntimeConfig,
+    project_id: str,
+    *,
+    input_video: Path | None = None,
+    layout: str = "4k",
+    output_path: Path | None = None,
+) -> dict[str, Any]:
+    """Build a standalone side-by-side Original vs AI Girl OP comparison video (supports 4K dual-1080p)."""
+    paths = ProjectPaths.for_project(cfg, project_id)
+    project_spec = read_yaml(paths.project_yaml)
+    plan = read_json(paths.shot_plan_json)
+    source_video = Path(project_spec["source_video"])
+    fps_str = str(plan["fps"])
+
+    if input_video:
+        ai_video = Path(input_video).expanduser().resolve()
+    else:
+        candidates = [
+            *sorted(paths.output_dir.glob("final_op_4k_*.mp4")),
+            *sorted(paths.output_dir.glob("final_op_1080p_*.mp4")),
+            *sorted(paths.output_dir.glob("final_op_imported_*.mp4")),
+            *sorted(paths.output_dir.glob("upscale_master_*.mp4")),
+            paths.output_dir / "assembled_op.mp4",
+        ]
+        ai_video = next((p for p in candidates if p.is_file()), paths.output_dir / "assembled_op.mp4")
+    if not ai_video.is_file():
+        raise FileNotFoundError(f"AI video for comparison not found: {ai_video}. Run `op-agent assemble` first.")
+
+    key = layout.strip().lower()
+    comp_out = (
+        Path(output_path).expanduser().resolve()
+        if output_path
+        else (paths.output_dir / f"comparison_side_by_side_{key}.mp4")
+    )
+    _build_side_by_side_comparison(cfg, source_video, ai_video, comp_out, fps_str=fps_str, layout=key)
+    info = probe_video(cfg, comp_out, count_frames=True)
+    return {
+        "project_id": project_id,
+        "layout": key,
+        "source_video": str(source_video),
+        "input_video": str(ai_video),
+        "comparison_video": str(comp_out),
+        "video_sha256": sha256_file(comp_out),
+        "width": info.width,
+        "height": info.height,
+        "frames": info.frames,
+        "fps": info.fps_str,
+        "has_audio": info.has_audio,
+    }
 
 
 def generate_static_qa_report(
@@ -332,9 +414,11 @@ def generate_static_qa_report(
         "total": len(shots),
         "approved": sum(1 for s in shots if s.get("status") == "approved"),
         "ref2va": sum(1 for s in shots if s.get("mode") == "ref2va"),
+        "fl2va": sum(1 for s in shots if s.get("mode") == "fl2va"),
         "i2v_fallback": sum(1 for s in shots if s.get("mode") == "i2v_fallback"),
         "passthrough": sum(1 for s in shots if s.get("mode") == "passthrough"),
         "static_card": sum(1 for s in shots if s.get("mode") == "static_card"),
+        "fallback_recommended": sum(1 for s in shots if s.get("status") == "fallback_recommended"),
         "needs_human": sum(1 for s in shots if s.get("status") == "needs_human"),
     }
 
@@ -348,18 +432,30 @@ def generate_static_qa_report(
         status = str(s.get("status", "pending"))
         cast_str = html.escape(", ".join(s.get("cast", [])) or "—")
         attempts = s.get("attempts", [])
-        last_att = attempts[-1] if attempts else {}
-        qa = last_att.get("qa_result") or {}
+        approved_no = s.get("approved_attempt")
+        display_att = next(
+            (a for a in attempts if approved_no is not None and int(a.get("attempt_no", -1)) == int(approved_no)),
+            attempts[-1] if attempts else {},
+        )
+        qa = display_att.get("qa_result") or {}
+        metrics = display_att.get("metrics") or {}
         score_txt = f"{qa['overall_score']:.1f}/10" if isinstance(qa.get("overall_score"), (int, float)) else "—"
+        ssim_txt = f"{metrics['ssim_mean']:.3f}" if isinstance(metrics.get("ssim_mean"), (int, float)) else "—"
+        black_txt = (
+            f"{metrics['black_frame_ratio'] * 100:.1f}%"
+            if isinstance(metrics.get("black_frame_ratio"), (int, float))
+            else "—"
+        )
+        copy_risk_badge = '<span class="badge risk-copy">COPY RISK</span>' if metrics.get("copy_risk") else ""
         feedback_txt = html.escape(str(qa.get("feedback_en") or s.get("notes") or ""))
 
-        img_src = last_att.get("qa_grid_path") or s.get("contact_sheet_path") or ""
+        img_src = display_att.get("qa_grid_path") or s.get("contact_sheet_path") or ""
         img_href = _rel_href(paths.output_dir, img_src) if img_src and Path(img_src).is_file() else ""
-        vid_src = s.get("approved_video") or last_att.get("aligned_video_path") or s.get("raw_clip_path") or ""
+        vid_src = s.get("approved_video") or display_att.get("aligned_video_path") or s.get("raw_clip_path") or ""
         vid_href = _rel_href(paths.output_dir, vid_src) if vid_src and Path(vid_src).is_file() else ""
 
         prompt_text = ""
-        p_path = last_att.get("prompt_path") or s.get("prompt_path") or ""
+        p_path = display_att.get("prompt_path") or s.get("prompt_path") or ""
         if p_path and Path(p_path).is_file():
             try:
                 prompt_text = Path(p_path).read_text(encoding="utf-8", errors="replace")
@@ -377,10 +473,32 @@ def generate_static_qa_report(
             else ""
         )
         prompt_block = (
-            f'<details><summary>Compiled H3 Prompt ({len(prompt_text)} chars)</summary><pre>{html.escape(prompt_text)}</pre></details>'
+            f'<details><summary>Compiled H3 Prompt ({len(prompt_text)} chars, source={html.escape(str(s.get("prompt_source") or "on_disk"))})</summary><pre>{html.escape(prompt_text)}</pre></details>'
             if prompt_text
             else ""
         )
+
+        hist_block = ""
+        if len(attempts) > 0:
+            rows_html = []
+            approved_att = s.get("approved_attempt")
+            for att in attempts:
+                ano = att.get("attempt_no", "?")
+                amode = html.escape(str(att.get("mode", "")))
+                aseed = html.escape(str(att.get("seed", "—")))
+                amet = att.get("metrics") or {}
+                assim = f"{amet['ssim_mean']:.3f}" if isinstance(amet.get("ssim_mean"), (int, float)) else "—"
+                aqa = att.get("qa_result") or {}
+                ascore = f"{aqa['overall_score']:.1f}" if isinstance(aqa.get("overall_score"), (int, float)) else "—"
+                apass = "APPROVED" if approved_att == ano else ("PASS" if aqa.get("passed") else (aqa.get("failure_type") or "pending"))
+                rows_html.append(
+                    f"<tr><td>#{ano}</td><td>{amode}</td><td>{aseed}</td><td>{assim}</td><td>{ascore}</td><td>{html.escape(str(apass))}</td></tr>"
+                )
+            hist_block = (
+                f'<details><summary>Attempt History ({len(attempts)})</summary>'
+                '<table class="hist-table"><thead><tr><th>#</th><th>Mode</th><th>Seed</th><th>SSIM</th><th>QA</th><th>Result</th></tr></thead>'
+                f"<tbody>{''.join(rows_html)}</tbody></table></details>"
+            )
 
         cards_html.append(
             f"""
@@ -388,6 +506,7 @@ def generate_static_qa_report(
               <div class="shot-head">
                 <div class="shot-id">Shot {sid}</div>
                 <div class="badges">
+                  {copy_risk_badge}
                   <span class="badge mode-{html.escape(mode)}">{html.escape(mode)}</span>
                   <span class="badge status-{html.escape(status)}">{html.escape(status)}</span>
                 </div>
@@ -398,10 +517,13 @@ def generate_static_qa_report(
                 <span><b>Cast:</b> {cast_str}</span>
                 <span><b>Attempts:</b> {len(attempts)}</span>
                 <span><b>QA Score:</b> {html.escape(score_txt)}</span>
+                <span><b>SSIM:</b> {html.escape(ssim_txt)}</span>
+                <span><b>Black:</b> {html.escape(black_txt)}</span>
               </div>
               {f'<div class="feedback">{feedback_txt}</div>' if feedback_txt else ''}
               {img_block}
               {vid_block}
+              {hist_block}
               {prompt_block}
             </article>
             """
@@ -446,13 +568,15 @@ def generate_static_qa_report(
   .badges {{ display:flex; gap:6px; }}
   .badge {{ font-size:11px; padding:3px 8px; border-radius:99px; font-weight:600; text-transform:uppercase; }}
   .mode-ref2va {{ background:#1c3d5c; color:#8fd4ff; }}
+  .mode-fl2va {{ background:#1d4b50; color:#8cf7e8; }}
   .mode-i2v_fallback {{ background:#4a2b52; color:#f2b6ff; }}
   .mode-passthrough {{ background:#2a3340; color:#b8c4d9; }}
   .mode-static_card {{ background:#3e391b; color:#ffe680; }}
+  .risk-copy {{ background:#6b1e1e; color:#ffb4b4; }}
   .status-approved {{ background:#174730; color:#8ef5be; }}
   .status-needs_human {{ background:#5e1c24; color:#ff9ea8; }}
   .status-rendered,.status-pending,.status-prompt_ready {{ background:#3a321a; color:#ffd77a; }}
-  .status-retry_ref2va,.status-fallback_i2v {{ background:#523117; color:#ffb878; }}
+  .status-retry_ref2va,.status-fallback_i2v,.status-fallback_fl2va,.status-fallback_recommended {{ background:#523117; color:#ffb878; }}
   .meta {{ display:flex; flex-wrap:wrap; gap:10px; font-size:12px; color:var(--muted); }}
   .meta b {{ color:var(--fg); }}
   .feedback {{ font-size:12px; background:#111620; border-left:3px solid var(--accent); padding:8px 10px; border-radius:4px; }}
@@ -461,6 +585,9 @@ def generate_static_qa_report(
   .no-img {{ padding:18px; text-align:center; color:var(--muted); background:#111620; border-radius:6px; font-size:12px; }}
   details summary {{ cursor:pointer; font-size:12px; color:var(--accent); }}
   pre {{ white-space:pre-wrap; word-break:break-word; font-size:11px; background:#0c1017; padding:10px; border-radius:6px; border:1px solid var(--border); max-height:240px; overflow:auto; }}
+  .hist-table {{ width:100%; border-collapse:collapse; margin-top:6px; font-size:11px; }}
+  .hist-table th,.hist-table td {{ border:1px solid var(--border); padding:4px 6px; text-align:left; }}
+  .hist-table th {{ background:#111620; color:var(--muted); }}
 </style>
 </head>
 <body>
@@ -470,8 +597,10 @@ def generate_static_qa_report(
     <div class="kpi"><div class="v">{counts['total']}</div><div class="l">Total Shots</div></div>
     <div class="kpi"><div class="v">{counts['approved']}</div><div class="l">Approved</div></div>
     <div class="kpi"><div class="v">{counts['ref2va']}</div><div class="l">Ref2VA</div></div>
+    <div class="kpi"><div class="v">{counts['fl2va']}</div><div class="l">FL2VA</div></div>
     <div class="kpi"><div class="v">{counts['i2v_fallback']}</div><div class="l">I2V Fallback</div></div>
     <div class="kpi"><div class="v">{counts['passthrough']}</div><div class="l">Passthrough</div></div>
+    <div class="kpi"><div class="v">{counts['fallback_recommended']}</div><div class="l">Fallback Rec</div></div>
     <div class="kpi"><div class="v">{counts['needs_human']}</div><div class="l">Needs Human</div></div>
   </div>
   {assembled_block}
@@ -479,8 +608,10 @@ def generate_static_qa_report(
     <button class="active" onclick="filterCards('all', this)">All ({counts['total']})</button>
     <button onclick="filterCards('status:approved', this)">Approved ({counts['approved']})</button>
     <button onclick="filterCards('mode:ref2va', this)">Ref2VA ({counts['ref2va']})</button>
+    <button onclick="filterCards('mode:fl2va', this)">FL2VA ({counts['fl2va']})</button>
     <button onclick="filterCards('mode:i2v_fallback', this)">I2V Fallback ({counts['i2v_fallback']})</button>
     <button onclick="filterCards('mode:passthrough', this)">Passthrough ({counts['passthrough']})</button>
+    <button onclick="filterCards('status:fallback_recommended', this)">Fallback Rec ({counts['fallback_recommended']})</button>
     <button onclick="filterCards('status:needs_human', this)">Needs Human ({counts['needs_human']})</button>
   </div>
   <main class="grid">
@@ -512,6 +643,7 @@ def assemble_project(
     allow_unapproved: bool = False,
     build_master: bool = True,
     build_comparison: bool = False,
+    comparison_layout: str = "540p",
     generate_html_report: bool = True,
 ) -> dict[str, Any]:
     """Assemble approved shots losslessly with zero-frame-drift verification, original audio mux, and HTML QA report."""
@@ -675,7 +807,14 @@ def assemble_project(
     comparison_path = ""
     if build_comparison:
         comp_out = paths.output_dir / "comparison_side_by_side.mp4"
-        _build_side_by_side_comparison(cfg, source_video, Path(assembled_info["video_path"]), comp_out, fps_str=fps_str)
+        _build_side_by_side_comparison(
+            cfg,
+            source_video,
+            Path(assembled_info["video_path"]),
+            comp_out,
+            fps_str=fps_str,
+            layout=comparison_layout,
+        )
         comparison_path = str(comp_out)
 
     manifest = {

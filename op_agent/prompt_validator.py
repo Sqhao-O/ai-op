@@ -1,4 +1,4 @@
-"""Strict structural validator for official MiniMax H3 Ref2VA (6-section) and I2VA (3-section) prompts."""
+"""Strict structural validator for official MiniMax H3 Ref2VA (6-section), I2VA, and FL2VA (3-section) prompts."""
 
 from __future__ import annotations
 
@@ -18,6 +18,22 @@ I2VA_ALIGNMENT_LINE = (
     "For the target video, at 0.00 seconds into the target video, "
     "<Picture 1> (from [Shot 1]) is fully referenced."
 )
+
+FL2VA_ALIGNMENT_RE = re.compile(
+    r"^How the reference pictures align with the target video — "
+    r"Picture 1 \(from Shot 1\) aligns with the 0\.00-second mark of the target video; "
+    r"Picture 2 \(from Shot (\d+)\) aligns with the (\d+\.\d{2})-second mark of the target video\.$"
+)
+
+
+def format_fl2va_alignment_line(duration_sec: float, final_shot: int = 1) -> str:
+    """Format the exact official MiniMax H3 FL2VA line-1 alignment instruction per references/base-en.txt."""
+    dur = max(0.01, float(duration_sec))
+    return (
+        "How the reference pictures align with the target video — "
+        f"Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; "
+        f"Picture 2 (from Shot {int(final_shot)}) aligns with the {dur:.2f}-second mark of the target video."
+    )
 
 I2VA_SECTIONS = (
     "integrated_multimodal_description",
@@ -281,6 +297,78 @@ def validate_i2va_prompt(
     )
 
 
+def validate_fl2va_prompt(
+    prompt: str,
+    *,
+    expected_duration_sec: float | None = None,
+    expected_quoted_texts: list[str] | None = None,
+) -> ValidationReport:
+    """Validate strict MiniMax H3 FL2VA first+last-frame alignment + 3-section compliance per references/base-en.txt."""
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    text = prompt.strip()
+    if not text:
+        return ValidationReport(valid=False, mode="fl2va", errors=["Prompt is empty"])
+
+    lines = text.splitlines()
+    first_line = lines[0].strip()
+    m = FL2VA_ALIGNMENT_RE.match(first_line)
+    if not m:
+        errors.append(
+            "FL2VA line 1 must match exact alignment format: "
+            "'How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second "
+            "mark of the target video; Picture 2 (from Shot N) aligns with the S.SS-second mark of the target video.'"
+        )
+    else:
+        parsed_dur = float(m.group(2))
+        if expected_duration_sec is not None and abs(parsed_dur - float(expected_duration_sec)) > 0.15:
+            warnings.append(
+                f"FL2VA header duration {parsed_dur:.2f}s differs from expected {expected_duration_sec:.2f}s"
+            )
+
+    if len(lines) < 3 or lines[1].strip() != "":
+        errors.append("FL2VA alignment instruction must be followed by one blank line before core sections")
+
+    if "<Video 1>" in text:
+        errors.append("FL2VA prompt must not reference <Video 1> (no source video input in First+Last-Frame mode)")
+
+    order, bodies = _extract_sections(text, I2VA_SECTIONS)
+    if tuple(order) != I2VA_SECTIONS:
+        errors.append(f"FL2VA must contain exact 3 core sections in order {list(I2VA_SECTIONS)}, found {order}")
+
+    for sec in I2VA_SECTIONS:
+        if not bodies.get(sec):
+            errors.append(f"FL2VA section '{sec}' is missing or empty (use 'N/A' when silent)")
+
+    body = bodies.get("integrated_multimodal_description", "")
+    if not body.startswith("[Shot 1]"):
+        errors.append("integrated_multimodal_description must begin with '[Shot 1]'")
+    if "Picture 1" not in body:
+        errors.append("integrated_multimodal_description must reference 'Picture 1' (or '<Picture 1>') as the opening state")
+    if "Picture 2" not in body:
+        errors.append("integrated_multimodal_description must reference 'Picture 2' (or '<Picture 2>') as the ending state")
+    if not MOTION_VERBS_RE.search(body):
+        errors.append(
+            "integrated_multimodal_description must describe concrete intermediate motion and transition path between Picture 1 and Picture 2"
+        )
+
+    if expected_quoted_texts:
+        for literal in expected_quoted_texts:
+            cleaned = literal.strip()
+            if cleaned and f'"{cleaned}"' not in text:
+                errors.append(f'Expected visible text must be wrapped verbatim in English double quotes: "{cleaned}"')
+
+    return ValidationReport(
+        valid=not errors,
+        mode="fl2va",
+        errors=errors,
+        warnings=warnings,
+        sections_found=order,
+        referenced_pictures=[1, 2],
+    )
+
+
 def validate_h3_prompt(
     prompt: str,
     mode: str,
@@ -288,6 +376,7 @@ def validate_h3_prompt(
     expected_picture_count: int | None = None,
     expected_quoted_texts: list[str] | None = None,
     expect_audio_ref: bool = False,
+    expected_duration_sec: float | None = None,
 ) -> ValidationReport:
     if mode in ("ref2va", "video_edit"):
         return validate_ref2va_prompt(
@@ -296,6 +385,12 @@ def validate_h3_prompt(
             expected_quoted_texts=expected_quoted_texts,
             expect_audio_ref=expect_audio_ref,
         )
-    if mode in ("i2va", "i2v_fallback", "i2v"):
+    if mode in ("fl2va", "fallback_fl2va", "first_last"):
+        return validate_fl2va_prompt(
+            prompt,
+            expected_duration_sec=expected_duration_sec,
+            expected_quoted_texts=expected_quoted_texts,
+        )
+    if mode in ("i2va", "i2v_fallback", "fallback_i2v", "i2v"):
         return validate_i2va_prompt(prompt, expected_quoted_texts=expected_quoted_texts)
     raise ValueError(f"Unsupported H3 prompt validation mode: {mode}")

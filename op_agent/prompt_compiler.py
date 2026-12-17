@@ -13,9 +13,15 @@ from typing import Any
 import requests
 
 from .cast_library import CharacterLibrary, ResolvedCharacter
-from .config import RuntimeConfig
+from .config import ProjectPaths, RuntimeConfig
 from .models import QAResult, ShotUnit
-from .prompt_validator import I2VA_ALIGNMENT_LINE, ValidationReport, validate_h3_prompt
+from .prompt_validator import (
+    I2VA_ALIGNMENT_LINE,
+    ValidationReport,
+    format_fl2va_alignment_line,
+    validate_h3_prompt,
+)
+from .utils import read_json, read_yaml, utc_now_iso, write_json
 
 logger = logging.getLogger("op_agent.prompt_compiler")
 
@@ -121,9 +127,27 @@ def _format_mm_ss_mmm(seconds: float) -> str:
     return f"{mins:02d}:{secs:02d}.{ms:03d}"
 
 
-def _extract_expected_quoted_texts(credits: list[dict[str, Any]]) -> list[str]:
+def _effective_credit_mode(cred: dict[str, Any], text_policy: str = "") -> str:
+    explicit = str(cred.get("mode") or "").strip().lower()
+    if explicit in ("overlay", "erase", "keep", "in_video"):
+        return explicit
+    tp = (text_policy or "").strip().lower()
+    if tp == "replace_overlay":
+        return "overlay"
+    if tp == "erase":
+        return "erase"
+    if tp == "keep":
+        return "keep"
+    # Default when credit has replacement_text without explicit overlay policy (e.g., in-world graphic text)
+    return "in_video" if str(cred.get("replacement_text") or "").strip() else "erase"
+
+
+def _extract_expected_quoted_texts(credits: list[dict[str, Any]], *, text_policy: str = "") -> list[str]:
     expected: list[str] = []
     for c in credits:
+        cmode = _effective_credit_mode(c, text_policy=text_policy)
+        if cmode != "in_video":
+            continue
         rep = str(c.get("replacement_text") or "").strip()
         if rep:
             for part in [p.strip() for p in rep.split("/") if p.strip()]:
@@ -139,12 +163,19 @@ def compile_ref2va_prompt(
     anime_style_en: str = DEFAULT_ANIME_STYLE_EN,
     bind_audio_ref: bool = False,
     fps_float: float = 24000 / 1001,
+    text_policy: str = "",
+    extra_ref_count: int = 0,
 ) -> tuple[str, ValidationReport]:
-    """Deterministically compile a strict 6-section MiniMax H3 Ref2VA prompt and validate it."""
+    """Deterministically compile a strict 6-section MiniMax H3 Ref2VA prompt and validate it.
+
+    Honors the anti-garble credits rule: credits with mode `overlay` or `erase` instruct H3 to cleanly remove
+    original overlay text without synthesizing garbled diffusion text, leaving crisp rendering to post-upscale overlay.
+    """
     scene_desc = (shot.description_en or "").strip() or (
         f"a single television anime shot from <Video 1> ({shot.frames} frames)"
     )
     is_multi = bool(shot.internal_cuts)
+    eff_policy = (shot.text_action or text_policy or "").strip().lower()
 
     # 1. subject_definitions
     subj_lines: list[str] = []
@@ -174,9 +205,26 @@ def compile_ref2va_prompt(
         )
         char_subjects.append((idx, rc, src_desc))
 
-    credit_subject_indices: list[tuple[int, dict[str, Any]]] = []
+    # Auxiliary angle/expression reference pictures appended after primary cast portraits
+    if extra_ref_count > 0:
+        for extra_i in range(extra_ref_count):
+            pic_num = len(resolved_cast) + extra_i + 1
+            extra_spec = shot.extra_refs[extra_i] if extra_i < len(shot.extra_refs) else f"auxiliary angle #{extra_i + 1}"
+            subj_lines.append(
+                f"<Picture {pic_num}> provides an additional angle/detail reference ({extra_spec}) to keep "
+                f"side/back hairstyle, accessories, and costume seams consistent."
+            )
+
+    in_video_credits: list[tuple[int, dict[str, Any]]] = []
+    erase_credits: list[dict[str, Any]] = []
     next_subj_idx = len(char_subjects) + 1
     for cred in shot.credits:
+        cmode = _effective_credit_mode(cred, text_policy=eff_policy)
+        if cmode in ("overlay", "erase"):
+            erase_credits.append(cred)
+            continue
+        if cmode == "keep":
+            continue
         role = str(cred.get("role") or "on-screen text").strip()
         orig = str(cred.get("original_text") or "").strip()
         pos = str(cred.get("position_hint") or "its original screen region").strip()
@@ -186,7 +234,7 @@ def compile_ref2va_prompt(
             f"<Subject {next_subj_idx}> is the on-screen graphic text block {role_clause}{orig_clause} "
             f"at {pos} in <Video 1>, retaining the original typography, color palette, outline and animation timing."
         )
-        credit_subject_indices.append((next_subj_idx, cred))
+        in_video_credits.append((next_subj_idx, cred))
         next_subj_idx += 1
 
     if bind_audio_ref:
@@ -194,7 +242,7 @@ def compile_ref2va_prompt(
 
     # 2. summary
     task_types = ["video editing"]
-    if resolved_cast:
+    if resolved_cast or extra_ref_count:
         task_types.append("reference generation")
     if bind_audio_ref:
         task_types.append("audio reuse")
@@ -206,7 +254,11 @@ def compile_ref2va_prompt(
             f"<Subject {idx}> takes the place of {src_desc}" for idx, _, src_desc in char_subjects
         )
         summary_parts.append(f"From the very first frame, {replacements}.")
-    for c_idx, cred in credit_subject_indices:
+    if erase_credits or eff_policy in ("erase", "replace_overlay"):
+        summary_parts.append(
+            "All overlaid staff credit text from <Video 1> is completely removed to leave clean uninterrupted anime artwork."
+        )
+    for c_idx, cred in in_video_credits:
         role = str(cred.get("role") or "").strip()
         rep = str(cred.get("replacement_text") or "").strip()
         parts = [f'"{p.strip()}"' for p in rep.split("/") if p.strip()]
@@ -223,8 +275,10 @@ def compile_ref2va_prompt(
     changed_items = []
     if char_subjects:
         changed_items.append(f"the {len(char_subjects)} replaced character(s)")
-    if credit_subject_indices:
-        changed_items.append("the specified credit/title wording")
+    if erase_credits or eff_policy in ("erase", "replace_overlay"):
+        changed_items.append("removal of overlaid staff credit text")
+    if in_video_credits:
+        changed_items.append("the specified in-world graphic text")
     changed_str = " and ".join(changed_items) or "the specified edited elements"
 
     ret_lines = [
@@ -237,7 +291,7 @@ def compile_ref2va_prompt(
             f"{rc.variant.outfit_en} from <Picture {idx}> are fully retained in place of {src_desc}, "
             f"matching the original screen scale, pose, occlusion and animation timing."
         )
-    for c_idx, cred in credit_subject_indices:
+    for c_idx, cred in in_video_credits:
         orig = str(cred.get("original_text") or "").strip()
         rep = str(cred.get("replacement_text") or "").strip()
         parts = [f'"{p.strip()}"' for p in rep.split("/") if p.strip()]
@@ -253,7 +307,6 @@ def compile_ref2va_prompt(
     # 4. detailed_description
     detail_lines = [anime_style_en.strip()]
 
-    # Contrast sentence (battle-tested lesson from docs/02: prevents H3 from copying source when colors/scale are close)
     if char_subjects:
         contrasts = [
             f"{src_desc} becomes <Subject {idx}> ({rc.profile.core_appearance_en}, wearing {rc.variant.outfit_en})"
@@ -271,9 +324,16 @@ def compile_ref2va_prompt(
         else "The camera follows the exact framing, angle, movement and timing of <Video 1>."
     )
 
-    # Credit rendering rules (vertical CW90 for English vs upright for CJK)
     credit_clauses: list[str] = []
-    for c_idx, cred in credit_subject_indices:
+    if erase_credits or eff_policy in ("erase", "replace_overlay"):
+        regions = [str(c.get("position_hint") or "").strip() for c in erase_credits if c.get("position_hint")]
+        region_str = f" ({', '.join(regions)})" if regions else ""
+        credit_clauses.append(
+            f"All overlaid opening staff credits from <Video 1>{region_str} are cleanly erased and inpainted with seamless "
+            f"background artwork; render zero overlaid letters or floating credit text."
+        )
+
+    for c_idx, cred in in_video_credits:
         role = str(cred.get("role") or "").strip()
         rep = str(cred.get("replacement_text") or "").strip()
         orient = str(cred.get("orientation") or "auto").strip()
@@ -301,7 +361,6 @@ def compile_ref2va_prompt(
 
     revisions_clause = ""
     if shot.prompt_revisions:
-        # Surgical single-sentence additions accumulated during QA retries ("一次只加一句")
         revisions_clause = " " + " ".join(r.strip().rstrip(".") + "." for r in shot.prompt_revisions if r.strip())
 
     credit_block = (" " + " ".join(credit_clauses)) if credit_clauses else ""
@@ -326,7 +385,6 @@ def compile_ref2va_prompt(
                 f"Maintain strict identity consistency across the cut while matching the exact camera, framing and pacing of <Video 1>."
             )
 
-    # 5 & 6. Audio sections (explicitly N/A when restoring original OP audio later)
     soundscape = "The copied ambience layer from <Audio 1> continues throughout the target video." if bind_audio_ref else "N/A"
     music = "<Audio 1> is directly reused as the complete audience-only score." if bind_audio_ref else "N/A"
 
@@ -349,8 +407,8 @@ def compile_ref2va_prompt(
     report = validate_h3_prompt(
         prompt,
         "ref2va",
-        expected_picture_count=len(resolved_cast),
-        expected_quoted_texts=_extract_expected_quoted_texts(shot.credits),
+        expected_picture_count=len(resolved_cast) + extra_ref_count,
+        expected_quoted_texts=_extract_expected_quoted_texts(shot.credits, text_policy=eff_policy),
         expect_audio_ref=bind_audio_ref,
     )
     return prompt, report
@@ -378,8 +436,10 @@ def compile_i2va_prompt(
         "2D-animated television anime with flat cel shading, two-tone shadows and clean dark linework, "
         "matching the drawing style and colors of <Picture 1>"
     ),
+    text_policy: str = "",
 ) -> tuple[str, ValidationReport]:
     """Deterministically compile a strict MiniMax H3 I2VA (first-frame alignment + 3-section) prompt."""
+    eff_policy = (shot.text_action or text_policy or "").strip().lower()
     scene_desc = _sanitize_for_i2va((shot.description_en or "").strip().rstrip("."), resolved_cast) or "the anime scene shown in <Picture 1>"
     cam_motion = _sanitize_for_i2va((shot.camera_motion_en or "").strip().rstrip("."), resolved_cast) or "The camera holds a static shot"
 
@@ -397,6 +457,8 @@ def compile_i2va_prompt(
 
     credit_notes = []
     for cred in shot.credits:
+        if _effective_credit_mode(cred, text_policy=eff_policy) != "in_video":
+            continue
         rep = str(cred.get("replacement_text") or "").strip()
         for part in [p.strip() for p in rep.split("/") if p.strip()]:
             credit_notes.append(f'The on-screen text "{part}" remains crisp and legible.')
@@ -423,7 +485,75 @@ def compile_i2va_prompt(
     report = validate_h3_prompt(
         prompt,
         "i2va",
-        expected_quoted_texts=_extract_expected_quoted_texts(shot.credits),
+        expected_quoted_texts=_extract_expected_quoted_texts(shot.credits, text_policy=eff_policy),
+    )
+    return prompt, report
+
+
+def compile_fl2va_prompt(
+    shot: ShotUnit,
+    resolved_cast: list[ResolvedCharacter],
+    *,
+    fps_float: float = 24000 / 1001,
+    anime_style_short: str = (
+        "2D-animated television anime with flat cel shading, two-tone shadows and clean dark linework, "
+        "matching the exact artwork and palette of Picture 1 and Picture 2"
+    ),
+    text_policy: str = "",
+) -> tuple[str, ValidationReport]:
+    """Deterministically compile a strict MiniMax H3 FL2VA (first+last-frame alignment + 3-section) prompt."""
+    eff_policy = (shot.text_action or text_policy or "").strip().lower()
+    dur_sec = max(0.2, shot.model_frames / 24.0) if shot.model_frames else max(0.2, shot.frames / fps_float)
+    header = format_fl2va_alignment_line(dur_sec, final_shot=1)
+
+    scene_desc = _sanitize_for_i2va((shot.description_en or "").strip().rstrip("."), resolved_cast) or "the anime scene moving continuously from Picture 1 to Picture 2"
+    cam_motion = _sanitize_for_i2va((shot.camera_motion_en or "").strip().rstrip("."), resolved_cast) or "The camera smoothly glides and tracks from the framing of Picture 1 to Picture 2"
+
+    char_motion_parts = []
+    for rc in resolved_cast:
+        char_motion_parts.append(
+            f"the girl with {rc.profile.core_appearance_en} wearing {rc.variant.outfit_en} moves and shifts smoothly "
+            f"from her starting pose and expression in Picture 1 through natural intermediate motion to arrive cleanly at "
+            f"her ending pose in Picture 2, with hair, ribbons and fabric swaying continuously"
+        )
+    subject_motion = (
+        "; ".join(char_motion_parts)
+        if char_motion_parts
+        else "the scene elements transition smoothly and continuously from Picture 1 to Picture 2"
+    )
+
+    credit_notes = []
+    for cred in shot.credits:
+        if _effective_credit_mode(cred, text_policy=eff_policy) != "in_video":
+            continue
+        rep = str(cred.get("replacement_text") or "").strip()
+        for part in [p.strip() for p in rep.split("/") if p.strip()]:
+            credit_notes.append(f'The on-screen text "{part}" remains crisp and legible.')
+    credit_clause = (" " + " ".join(credit_notes)) if credit_notes else ""
+
+    revisions_clause = ""
+    if shot.prompt_revisions:
+        sanitized_revs = [_sanitize_for_i2va(r.strip().rstrip("."), resolved_cast) + "." for r in shot.prompt_revisions if r.strip()]
+        revisions_clause = " " + " ".join(sanitized_revs)
+
+    body = (
+        f"[Shot 1] {anime_style_short}, opening on Picture 1: {scene_desc}. "
+        f"Across the continuous transition from Picture 1 toward Picture 2, {subject_motion}. "
+        f"{cam_motion}, progressively converging so the composition, lighting, background geometry and character identity "
+        f"land cleanly on Picture 2 at the end of the shot.{credit_clause}{revisions_clause}"
+    )
+
+    prompt = (
+        f"{header}\n\n"
+        f"integrated_multimodal_description: {body}\n\n"
+        "overall_soundscape: N/A\n\n"
+        "non_diegetic_music: N/A\n"
+    )
+    report = validate_h3_prompt(
+        prompt,
+        "fl2va",
+        expected_duration_sec=dur_sec,
+        expected_quoted_texts=_extract_expected_quoted_texts(shot.credits, text_policy=eff_policy),
     )
     return prompt, report
 
@@ -432,8 +562,12 @@ def compile_first_frame_redraw_prompt(
     shot: ShotUnit,
     resolved_cast: list[ResolvedCharacter],
     source_char_descriptions: list[str],
+    *,
+    frame_role: str = "first",  # first | last | segment
+    text_policy: str = "",
 ) -> str:
-    """Build the image-edit prompt used in `i2v_fallback` to redraw the source keyframe with target AI girl(s)."""
+    """Build the image-edit prompt used in `i2v_fallback` / `fl2va` to redraw a source keyframe with target AI girl(s)."""
+    eff_policy = (shot.text_action or text_policy or "").strip().lower()
     replacements = []
     for idx, rc in enumerate(resolved_cast, start=1):
         src_desc = (
@@ -446,23 +580,244 @@ def compile_first_frame_redraw_prompt(
             f"{rc.combined_appearance_en}. Anatomy: {rc.profile.anatomy_constraints_en}."
         )
 
-    credits_note = ""
-    if shot.credits:
-        quoted = ", ".join(f'"{t}"' for t in _extract_expected_quoted_texts(shot.credits))
-        credits_note = f"\nReplace visible credit/title wording with {quoted} in matching graphic style."
+    credits_notes: list[str] = []
+    in_video_texts = _extract_expected_quoted_texts(shot.credits, text_policy=eff_policy)
+    if in_video_texts:
+        quoted = ", ".join(f'"{t}"' for t in in_video_texts)
+        credits_notes.append(f"Replace visible in-world text with {quoted} in matching graphic style.")
+    if eff_policy in ("erase", "replace_overlay") or any(
+        _effective_credit_mode(c, text_policy=eff_policy) in ("erase", "overlay") for c in shot.credits
+    ):
+        credits_notes.append("Cleanly erase all overlaid staff credit text from Image 1, restoring clean anime background artwork.")
+    credits_block = ("\n" + "\n".join(credits_notes)) if credits_notes else ""
 
+    role_label = {"first": "opening keyframe", "last": "ending keyframe", "segment": "segment keyframe"}.get(frame_role, "keyframe")
     return (
-        "Edit Image 1 (the original television anime keyframe) by replacing ONLY the specified anime character(s) "
-        "with the target AI girl character reference(s) provided.\n"
-        "REPLACEMENTS:\n"
+        f"Edit Image 1 (the original television anime {role_label}) by replacing ONLY the specified anime character(s) "
+        f"with the target AI girl character reference(s) provided.\n"
+        f"REPLACEMENTS:\n"
         + ("\n".join(replacements) if replacements else "- Keep characters unchanged; apply only requested edits.")
-        + credits_note
+        + credits_block
         + "\nSTRICT CONSTRAINTS:\n"
         "- Preserve Image 1's exact camera angle, framing, perspective, character screen size, pose, gesture, lighting, "
-        "background, props, graphic overlays, and flat two-tone television anime cel-shading linework.\n"
+        "background, props, and flat two-tone television anime cel-shading linework.\n"
         "- Do NOT zoom in, do NOT replace the background with white, and do NOT turn the character into a frontal portrait "
         "if the source pose is profile, back-view, or distant."
     )
+
+
+def patch_prompt_file_in_place(
+    prompt_path: Path,
+    mode: str,
+    sentence: str,
+    *,
+    resolved_cast: list[ResolvedCharacter] | None = None,
+) -> str:
+    """Surgically append ONE English corrective sentence inside an existing crafted prompt file without overwriting it."""
+    if not prompt_path.is_file():
+        raise FileNotFoundError(f"Prompt file not found for in-place patch: {prompt_path}")
+    raw = prompt_path.read_text(encoding="utf-8")
+    clean_sent = sentence.strip().rstrip(".") + "."
+    if mode in ("i2va", "i2v_fallback", "fl2va", "fallback_fl2va", "fallback_i2v"):
+        clean_sent = _sanitize_for_i2va(clean_sent, resolved_cast or [])
+
+    if clean_sent in raw:
+        return raw
+
+    # Insert right before `[Shot 2]` or `overall_soundscape:` so [Shot 1] stays structurally valid
+    m_insert = re.search(r"(\n\s*\[Shot 2\]|\n\s*overall_soundscape:)", raw)
+    if m_insert:
+        pos = m_insert.start()
+        prefix = raw[:pos].rstrip()
+        suffix = raw[pos:]
+        patched = f"{prefix} {clean_sent}{suffix}"
+    else:
+        patched = raw.rstrip() + f" {clean_sent}\n"
+
+    prompt_path.write_text(patched, encoding="utf-8")
+    return patched
+
+
+def load_or_compile_prompt_ssot(
+    cfg: RuntimeConfig,
+    paths: ProjectPaths,
+    lib: CharacterLibrary,
+    shot: ShotUnit,
+    cast_mapping_index: dict[str, dict[str, Any]],
+    few_shot_lib: FewShotLibrary,
+    *,
+    mode_override: str | None = None,
+    text_policy: str = "",
+    fps_float: float = 24000 / 1001,
+    extra_ref_count: int = 0,
+) -> tuple[str, ValidationReport, list[ResolvedCharacter], Path, str]:
+    """Single Source of Truth loader for H3 prompts.
+
+    1. If an on-disk prompt file already exists (`shot.prompt_path` or `prompts/shot_<id>_<mode>.txt`),
+       READ AND STRICTLY VALIDATE IT — NEVER silently overwrite a crafted prompt with template boilerplate.
+    2. Only if no prompt file exists on disk yet, scaffold one via the deterministic compiler and save it.
+    """
+    eff_mode = mode_override or shot.mode
+    resolved_cast = [lib.resolve(ref) for ref in shot.cast]
+    expected_pics = len(resolved_cast) + extra_ref_count
+    eff_policy = (shot.text_action or text_policy or "").strip().lower()
+    expected_quoted = _extract_expected_quoted_texts(shot.credits, text_policy=eff_policy)
+    expected_dur = max(0.2, shot.model_frames / 24.0) if shot.model_frames else max(0.2, shot.frames / fps_float)
+
+    canonical_path = paths.prompts_dir / f"shot_{shot.id}_{eff_mode}.txt"
+    candidate_paths: list[Path] = []
+    if shot.prompt_path:
+        p = Path(shot.prompt_path)
+        # Only reuse shot.prompt_path if it matches the target mode (avoid loading a Ref2VA file for FL2VA/I2VA)
+        if p.is_file() and (eff_mode in p.name or mode_override is None):
+            candidate_paths.append(p)
+    if canonical_path.is_file() and canonical_path not in candidate_paths:
+        candidate_paths.append(canonical_path)
+
+    for existing_path in candidate_paths:
+        text = existing_path.read_text(encoding="utf-8-sig").strip() + "\n"
+        report = validate_h3_prompt(
+            text,
+            eff_mode,
+            expected_picture_count=expected_pics if eff_mode == "ref2va" else None,
+            expected_quoted_texts=expected_quoted,
+            expected_duration_sec=expected_dur if eff_mode == "fl2va" else None,
+        )
+        if not report.valid:
+            raise ValueError(
+                f"Existing on-disk prompt for shot {shot.id} ({existing_path}) failed strict {eff_mode} validation: "
+                f"{report.errors}. Fix the prompt file or re-compile explicitly with `--overwrite`."
+            )
+        source_tag = shot.prompt_source or "on_disk"
+        return text, report, resolved_cast, existing_path, source_tag
+
+    # No prompt file exists yet: compile deterministic scaffold and persist it as the SSoT
+    prompt, report, resolved_cast = compile_shot_prompt(
+        cfg,
+        lib,
+        shot,
+        cast_mapping_index,
+        few_shot_lib,
+        use_llm=False,
+        mode_override=eff_mode,
+        text_policy=eff_policy,
+        fps_float=fps_float,
+        extra_ref_count=extra_ref_count,
+    )
+    canonical_path.parent.mkdir(parents=True, exist_ok=True)
+    canonical_path.write_text(prompt, encoding="utf-8")
+    shot.prompt_path = str(canonical_path)
+    shot.prompt_source = "template"
+    return prompt, report, resolved_cast, canonical_path, "template"
+
+
+def export_prompt_context(
+    cfg: RuntimeConfig,
+    project_id: str,
+    *,
+    shots_selector: str | None = None,
+    top_k: int = 2,
+    out_path: Path | None = None,
+) -> dict[str, Any]:
+    """Export rich Host-Agent prompt-authoring context (contact sheets, cast specs, H3 spec paths, Top-K Few-Shots)."""
+    from .auto_cast import expand_shot_selector
+
+    paths = ProjectPaths.for_project(cfg, project_id)
+    project_spec = read_yaml(paths.project_yaml)
+    plan = read_json(paths.shot_plan_json)
+    lib = CharacterLibrary(cfg.library_dir)
+    few_shot = FewShotLibrary(cfg.prompts_fewshot_dir)
+    cmap = {m["target_ref"]: m for m in plan.get("cast_mappings", []) if m.get("target_ref")}
+
+    all_ids = [s["id"] for s in plan.get("shots", [])]
+    target_ids = set(expand_shot_selector(shots_selector, all_ids)) if shots_selector else set(all_ids)
+    text_policy = str(plan.get("text_policy") or project_spec.get("text_policy") or "ncop_skip")
+    anime_style_en = str(project_spec.get("anime_style_en") or DEFAULT_ANIME_STYLE_EN)
+
+    shot_bundles: list[dict[str, Any]] = []
+    for raw in plan.get("shots", []):
+        if raw["id"] not in target_ids:
+            continue
+        shot = ShotUnit.from_dict(raw)
+        if shot.mode in ("passthrough", "static_card"):
+            continue
+        resolved_cast = [lib.resolve(ref) for ref in shot.cast]
+        cast_details = []
+        for i, rc in enumerate(resolved_cast, start=1):
+            src_desc = (
+                shot.source_characters[i - 1]
+                if i - 1 < len(shot.source_characters) and shot.source_characters[i - 1].strip()
+                else cmap.get(rc.ref, {}).get("source_appearance_en", f"character #{i} (left-to-right)")
+            )
+            cast_details.append(
+                {
+                    "picture_slot": f"<Picture {i}>",
+                    "subject_slot": f"<Subject {i}>",
+                    "replaces_source_character": src_desc,
+                    **rc.to_summary_dict(),
+                }
+            )
+
+        fs_mode = "i2va" if shot.mode in ("i2v_fallback", "fl2va") else "ref2va"
+        examples = few_shot.retrieve(
+            mode=fs_mode,
+            num_refs=len(resolved_cast),
+            has_credits=bool(shot.credits),
+            is_multi_shot=bool(shot.internal_cuts),
+            k=top_k,
+        )
+        target_prompt_path = paths.prompts_dir / f"shot_{shot.id}_{shot.mode}.txt"
+        shot_bundles.append(
+            {
+                "shot_id": shot.id,
+                "mode": shot.mode,
+                "frames": shot.frames,
+                "model_frames": shot.model_frames,
+                "duration_sec": round(shot.end_seconds - shot.start_seconds, 3),
+                "internal_cuts": shot.internal_cuts,
+                "contact_sheet_path": shot.contact_sheet_path,
+                "description_en": shot.description_en,
+                "camera_motion_en": shot.camera_motion_en,
+                "text_action": shot.text_action or text_policy,
+                "credits": shot.credits,
+                "extra_refs": shot.extra_refs,
+                "cast": cast_details,
+                "prompt_revisions": shot.prompt_revisions,
+                "target_prompt_path": str(target_prompt_path.resolve()),
+                "existing_prompt_exists": target_prompt_path.is_file(),
+                "few_shot_examples": [
+                    {"unit": ex.unit, "path": str(ex.path), "text": ex.text} for ex in examples
+                ],
+            }
+        )
+
+    bundle = {
+        "schema": 1,
+        "project_id": project_id,
+        "generated_at": utc_now_iso(),
+        "text_policy": text_policy,
+        "anime_style_en": anime_style_en,
+        "h3_spec_files": {
+            "skill_md": str((cfg.h3_skill_dir / "SKILL.md").resolve()),
+            "ref_en": str((cfg.h3_skill_dir / "references" / "ref-en.txt").resolve()),
+            "base_en": str((cfg.h3_skill_dir / "references" / "base-en.txt").resolve()),
+        },
+        "instructions_for_host_agent": (
+            "Inspect each shot's `contact_sheet_path`, character portrait(s), and matched `few_shot_examples`. "
+            "Write a tailored, visually grounded MiniMax H3 prompt directly to `target_prompt_path` following the exact "
+            "official format (Ref2VA 6-section / I2VA or FL2VA exact alignment line + 3-section), then validate with "
+            "`op-agent validate-prompt --file <path> --mode <mode>`. `op-agent render` treats on-disk prompts as Single Source of Truth."
+        ),
+        "shot_count": len(shot_bundles),
+        "shots": shot_bundles,
+    }
+    target = out_path or (paths.runtime_dir / "prompt_context_bundle.json")
+    write_json(target, bundle)
+    return {
+        "project_id": project_id,
+        "context_path": str(target.resolve()),
+        "shot_count": len(shot_bundles),
+    }
 
 
 def apply_surgical_qa_revision(
@@ -605,8 +960,14 @@ def compile_shot_prompt(
     few_shot_lib: FewShotLibrary,
     *,
     use_llm: bool = False,
+    mode_override: str | None = None,
+    text_policy: str = "",
+    fps_float: float = 24000 / 1001,
+    extra_ref_count: int = 0,
 ) -> tuple[str, ValidationReport, list[ResolvedCharacter]]:
     """Compile and strictly validate the prompt for a shot according to its current mode."""
+    eff_mode = mode_override or shot.mode
+    eff_policy = (shot.text_action or text_policy or "").strip().lower()
     resolved_cast = [lib.resolve(ref) for ref in shot.cast]
     src_descs: list[str] = []
     for idx, rc in enumerate(resolved_cast):
@@ -619,14 +980,23 @@ def compile_shot_prompt(
             src_descs.append(f"character #{idx + 1} (left-to-right)")
 
     cs_path = Path(shot.contact_sheet_path) if shot.contact_sheet_path else None
-    if use_llm:
+    if use_llm and eff_mode != "fl2va":
         prompt, report = compile_prompt_with_llm(
-            cfg, shot, resolved_cast, src_descs, few_shot_lib, shot.mode, contact_sheet_path=cs_path
+            cfg, shot, resolved_cast, src_descs, few_shot_lib, eff_mode, contact_sheet_path=cs_path
         )
-    elif shot.mode == "i2v_fallback":
-        prompt, report = compile_i2va_prompt(shot, resolved_cast)
+    elif eff_mode == "fl2va":
+        prompt, report = compile_fl2va_prompt(shot, resolved_cast, fps_float=fps_float, text_policy=eff_policy)
+    elif eff_mode == "i2v_fallback":
+        prompt, report = compile_i2va_prompt(shot, resolved_cast, text_policy=eff_policy)
     else:
-        prompt, report = compile_ref2va_prompt(shot, resolved_cast, src_descs)
+        prompt, report = compile_ref2va_prompt(
+            shot,
+            resolved_cast,
+            src_descs,
+            fps_float=fps_float,
+            text_policy=eff_policy,
+            extra_ref_count=extra_ref_count,
+        )
 
     if not report.valid:
         raise ValueError(f"Compiled H3 prompt for shot {shot.id} failed strict validation: {report.errors}")

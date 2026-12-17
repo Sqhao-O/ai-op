@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import logging
 import subprocess
 import time
@@ -33,13 +34,18 @@ class GPUTelemetry:
     thermal_slowdown: bool
     backend: str
     timestamp: str
+    gpu_name: str | None = None
+    gpu_utilization_pct: float | None = None
+    memory_utilization_pct: float | None = None
+    persistence_mode: bool | None = None
+    active_processes: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
 def probe_gpu_telemetry(gpu_index: int = 0) -> GPUTelemetry:
-    """Query GPU temperature, VRAM, power, and thermal throttling via pynvml or nvidia-smi."""
+    """Query GPU name, utilization, temperature, VRAM, power, persistence, and throttling via pynvml or nvidia-smi."""
     now = utc_now_iso()
 
     # 1. Preferred: pynvml (no subprocess overhead on Linux GPU servers)
@@ -49,11 +55,19 @@ def probe_gpu_telemetry(gpu_index: int = 0) -> GPUTelemetry:
         pynvml.nvmlInit()
         try:
             handle = pynvml.nvmlDeviceGetHandleByIndex(gpu_index)
+            raw_name = pynvml.nvmlDeviceGetName(handle)
+            gpu_name = raw_name.decode("utf-8", errors="replace") if isinstance(raw_name, bytes) else str(raw_name)
             temp = float(pynvml.nvmlDeviceGetTemperature(handle, pynvml.NVML_TEMPERATURE_GPU))
             mem = pynvml.nvmlDeviceGetMemoryInfo(handle)
             used_mb = mem.used / (1024 * 1024)
             total_mb = mem.total / (1024 * 1024)
             free_mb = mem.free / (1024 * 1024)
+            try:
+                util = pynvml.nvmlDeviceGetUtilizationRates(handle)
+                gpu_util = float(util.gpu)
+                mem_util = float(util.memory)
+            except Exception:
+                gpu_util, mem_util = None, None
             try:
                 power_w = pynvml.nvmlDeviceGetPowerUsage(handle) / 1000.0
             except Exception:
@@ -67,6 +81,15 @@ def probe_gpu_telemetry(gpu_index: int = 0) -> GPUTelemetry:
             except Exception:
                 fan = None
             try:
+                pm = bool(pynvml.nvmlDeviceGetPersistenceMode(handle))
+            except Exception:
+                pm = None
+            try:
+                procs = pynvml.nvmlDeviceGetComputeRunningProcesses(handle)
+                active_procs = len(procs)
+            except Exception:
+                active_procs = None
+            try:
                 reasons = pynvml.nvmlDeviceGetCurrentClocksThrottleReasons(handle)
                 hw_flag = getattr(pynvml, "nvmlClocksThrottleReasonHwThermalSlowdown", 0)
                 sw_flag = getattr(pynvml, "nvmlClocksThrottleReasonSwThermalSlowdown", 0)
@@ -75,6 +98,7 @@ def probe_gpu_telemetry(gpu_index: int = 0) -> GPUTelemetry:
                 thermal_slowdown = False
             return GPUTelemetry(
                 gpu_index=gpu_index,
+                gpu_name=gpu_name,
                 temperature_c=temp,
                 vram_used_mb=round(used_mb, 1),
                 vram_total_mb=round(total_mb, 1),
@@ -82,6 +106,10 @@ def probe_gpu_telemetry(gpu_index: int = 0) -> GPUTelemetry:
                 power_w=round(power_w, 1) if power_w is not None else None,
                 power_limit_w=round(limit_w, 1) if limit_w is not None else None,
                 fan_percent=fan,
+                gpu_utilization_pct=gpu_util,
+                memory_utilization_pct=mem_util,
+                persistence_mode=pm,
+                active_processes=active_procs,
                 thermal_slowdown=thermal_slowdown,
                 backend="pynvml",
                 timestamp=now,
@@ -93,8 +121,8 @@ def probe_gpu_telemetry(gpu_index: int = 0) -> GPUTelemetry:
 
     # 2. Fallback: nvidia-smi
     fields = (
-        "temperature.gpu,memory.used,memory.total,memory.free,"
-        "power.draw,power.limit,fan.speed,"
+        "name,temperature.gpu,memory.used,memory.total,memory.free,"
+        "power.draw,power.limit,fan.speed,utilization.gpu,utilization.memory,persistence_mode,"
         "clocks_event_reasons.hw_thermal_slowdown,clocks_event_reasons.sw_thermal_slowdown"
     )
     try:
@@ -113,16 +141,48 @@ def probe_gpu_telemetry(gpu_index: int = 0) -> GPUTelemetry:
                 return None
             return float(v)
 
-        thermal = any(v.strip().lower() == "active" for v in row[7:9])
+        def _bool(val: str) -> bool | None:
+            v = val.strip().lower()
+            if v in ("enabled", "on", "1", "true"):
+                return True
+            if v in ("disabled", "off", "0", "false"):
+                return False
+            return None
+
+        active_procs: int | None = None
+        try:
+            p2 = subprocess.run(
+                [
+                    "nvidia-smi",
+                    f"--id={gpu_index}",
+                    "--query-compute-apps=pid",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if p2.returncode == 0:
+                active_procs = len([ln for ln in p2.stdout.splitlines() if ln.strip()])
+        except Exception:
+            pass
+
+        thermal = any(v.strip().lower() == "active" for v in row[11:13])
         return GPUTelemetry(
             gpu_index=gpu_index,
-            temperature_c=_flt(row[0]),
-            vram_used_mb=_flt(row[1]),
-            vram_total_mb=_flt(row[2]),
-            vram_free_mb=_flt(row[3]),
-            power_w=_flt(row[4]),
-            power_limit_w=_flt(row[5]),
-            fan_percent=_flt(row[6]),
+            gpu_name=row[0].strip() or None,
+            temperature_c=_flt(row[1]),
+            vram_used_mb=_flt(row[2]),
+            vram_total_mb=_flt(row[3]),
+            vram_free_mb=_flt(row[4]),
+            power_w=_flt(row[5]),
+            power_limit_w=_flt(row[6]),
+            fan_percent=_flt(row[7]),
+            gpu_utilization_pct=_flt(row[8]),
+            memory_utilization_pct=_flt(row[9]),
+            persistence_mode=_bool(row[10]),
+            active_processes=active_procs,
             thermal_slowdown=thermal,
             backend="nvidia-smi",
             timestamp=now,
@@ -167,8 +227,6 @@ class GPUGuard:
         payload = {**sample.to_dict(), "state": state}
         write_json(self.status_path, payload)
         with self.telemetry_log.open("a", encoding="utf-8") as fh:
-            import json
-
             fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
     def trip_latch(self, reason: str, sample: GPUTelemetry | None = None) -> None:
@@ -211,7 +269,6 @@ class GPUGuard:
             self.check_latch()
             tel = probe_gpu_telemetry(self.cfg.gpu_index)
             if tel.backend == "unavailable":
-                # Remote ComfyUI host or CPU-only host running orchestrator
                 self._record(tel, state="remote_or_unavailable")
                 return tel
 
@@ -238,7 +295,7 @@ class GPUGuard:
                         comfy_client.free_memory(unload_models=True)
                     except Exception:
                         pass
-                require_cool = True  # once paused for heat, stay paused until cooled down to cooldown_to_c
+                require_cool = True
                 if time.time() - started > self.cfg.cooldown_timeout_sec:
                     self.trip_latch(f"GPU failed to cool down below {self.cfg.cooldown_to_c}C within timeout", tel)
                     raise GPUSafetyStop("GPU cooldown timeout exceeded")
@@ -248,10 +305,10 @@ class GPUGuard:
             if tel.vram_free_mb is not None and tel.vram_free_mb < self.cfg.min_free_vram_mb and comfy_client is not None:
                 logger.info("Low free VRAM (%.0f MB); requesting ComfyUI memory release", tel.vram_free_mb)
                 try:
-                    comfy_client.free_memory(unload_models=True)
+                    comfy_client.free_memory(unload_models=False)
                 except Exception:
                     pass
-                time.sleep(2.0)
+                time.sleep(1.5)
 
             self._record(tel, state="ready")
             return tel

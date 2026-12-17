@@ -2,6 +2,33 @@
 title: "AI Girls Anime OP Example"
 source_video: "/data/anime_ops/example_ncop_1080p.mp4"
 
+# Credits / subtitle handling policy across shots:
+# - ncop_skip       : Clean creditless NCOP source (default; no text replacement instructions)
+# - keep            : Preserve existing Japanese/English staff text in-video
+# - erase           : Instruct H3 to cleanly remove overlaid staff credits without garbled artifacts
+# - replace_overlay : Anti-garble workflow — H3 erases old staff credits; crisp vector RGBA credits
+#                     are composited post-upscale via `op-agent overlay-credits`
+text_policy: "ncop_skip"
+
+# Optional timed credits overlay list (used by `op-agent overlay-credits` when text_policy=replace_overlay)
+global_credits: []
+# Example:
+# global_credits:
+#   - role: "director"
+#     original_text: "監督 原作名"
+#     replacement_text: "导演 AI导演"
+#     orientation: "vertical_upright"  # horizontal | vertical_upright | vertical_cw90
+#     mode: "overlay"                  # overlay | erase | keep | in_video
+#     start_frame: 120
+#     end_frame: 210
+#     x_ratio: 0.88
+#     y_ratio: 0.50
+#     font_size: 46
+#     color: "#FFFFFF"
+#     stroke_color: "#111111"
+#     stroke_width: 3
+#     fade_frames: 4
+
 # Original anime character -> reusable `char_id@variant` AI girl mapping
 cast_mappings:
   - source_name: "Blue-haired Heroine"
@@ -30,6 +57,8 @@ anime_style_en: >-
 slice:
   scene_threshold: 0.24
   min_shot_frames: 5
+  # Set true to use optional PySceneDetect ContentDetector when installed
+  use_scenedetect: false
 
 render:
   width: 1024
@@ -40,8 +69,8 @@ render:
   seed_base: 2609230000
 
 qa:
-  # Consecutive Ref2VA identity failures before auto-downgrading to I2V first-frame redraw
+  # Consecutive Ref2VA identity failures before triggering fallback (FL2VA / I2V / multi-segment I2V)
   fallback_threshold: 2
-  # Total attempts (across Ref2VA + I2V fallback) before flagging shot as needs_human
+  # Total attempts (across Ref2VA + fallback) before flagging shot as needs_human
   max_total_attempts: 4
   min_pass_score: 7.0

@@ -19,6 +19,9 @@ config.yaml
 
 # Per-project workspaces & generated media
 projects/
+runtime/
+library/characters/_staging/
+library/characters/**/_staging/
 *.log
 *.tmp
 

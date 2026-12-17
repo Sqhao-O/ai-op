@@ -4,22 +4,29 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
-from .assembler import assemble_project
+from .assembler import assemble_project, build_comparison_video
 from .auto_cast import apply_cast_decisions, auto_cast_with_vlm, export_cast_manifest, set_shot_override
-from .auto_qa import apply_qa_reviews, export_pending_qa, run_auto_qa
+from .auto_qa import apply_qa_reviews, approve_shot_attempt, export_pending_qa, run_auto_qa
 from .cast_library import CharacterLibrary, migrate_legacy_cast
 from .comfy_client import ComfyClient
 from .config import ProjectPaths, RuntimeConfig
+from .credits_overlay import apply_credits_overlay
 from .gpu_guard import GPUSafetyStop, probe_gpu_telemetry
+from .gpu_tuner import run_gpu_tuning
 from .models import CharacterProfile
+from .prompt_compiler import export_prompt_context
 from .prompt_validator import validate_h3_prompt
 from .renderer import compile_project_prompts, render_project
-from .slicer import init_project, parse_cli_mapping_spec, slice_project
-from .upscaler import upscale_project
+from .slicer import edit_cuts, init_project, parse_cli_mapping_spec, slice_project
+from .upscaler import (
+    export_upscale_master,
+    import_external_upscaled,
+    patch_upscaled_shots,
+    upscale_project,
+)
 from .utils import close_logger_handlers, configure_logger, emit_result, read_json, read_yaml, safe_slug
 
 
@@ -45,6 +52,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command", required=True)
 
+    # 0. tune (single-GPU & ComfyUI utilization profiler)
+    p_tune = sub.add_parser("tune", parents=[shared], help="Probe single-GPU & ComfyUI capabilities and recommend utilization tuning")
+    p_tune.add_argument("--project", type=str, default=None, help="Optional project ID to store runtime/gpu_tuning.json")
+    p_tune.add_argument("--apply", action="store_true", help="Write recommended render/upscale tuning into project.yaml")
+    p_tune.add_argument("--no-comfy", action="store_true", help="Skip ComfyUI HTTP capability probe")
+
     # 1. init
     p_init = sub.add_parser("init", parents=[shared], help="Initialize an isolated project directory")
     p_init.add_argument("--project", required=True, help="Project ID (isolated under projects/<project_id>/)")
@@ -57,22 +70,39 @@ def _build_parser() -> argparse.ArgumentParser:
         default=[],
         help="Character mapping 'source_name|appearance=char_id@variant' (repeatable)",
     )
+    p_init.add_argument(
+        "--text-policy",
+        choices=["ncop_skip", "keep", "erase", "replace_overlay"],
+        default=None,
+        help="Credits/subtitle handling policy (default: ncop_skip)",
+    )
     p_init.add_argument("--width", type=int, default=1024, help="H3 working width (multiple of 32)")
     p_init.add_argument("--height", type=int, default=576, help="H3 working height (multiple of 32)")
     p_init.add_argument("--steps", type=int, default=20, help="H3 diffusion steps")
     p_init.add_argument("--scene-threshold", type=float, default=0.24, help="FFmpeg scene cut detection threshold")
     p_init.add_argument("--min-shot-frames", type=int, default=5, help="Minimum frames between cuts")
-    p_init.add_argument("--fallback-threshold", type=int, default=2, help="Consecutive Ref2VA identity failures before auto I2V fallback")
+    p_init.add_argument("--fallback-threshold", type=int, default=2, help="Consecutive Ref2VA identity failures before fallback")
     p_init.add_argument("--max-attempts", type=int, default=4, help="Maximum total attempts before flagging needs_human")
     p_init.add_argument("--overwrite", action="store_true", help="Overwrite existing project metadata")
 
     # 2. slice
-    p_slice = sub.add_parser("slice", parents=[shared], help="Detect cuts, slice raw shot clips, and export 3-frame contact sheets")
+    p_slice = sub.add_parser("slice", parents=[shared], help="Detect cuts, auto-split >362f shots, slice raw clips, and export contact/boundary strips")
     p_slice.add_argument("--project", required=True, help="Project ID")
     p_slice.add_argument("--threshold", type=float, default=None, help="Override scene detection threshold")
     p_slice.add_argument("--min-gap", type=int, default=None, help="Override minimum frame gap between cuts")
     p_slice.add_argument("--cuts", type=str, default=None, help="Manual comma-separated cut frame indices (e.g. '48,120,240')")
+    p_slice.add_argument("--use-scenedetect", action="store_true", help="Use optional PySceneDetect ContentDetector if installed")
+    p_slice.add_argument("--no-auto-split", action="store_true", help="Disable automatic splitting of shots exceeding H3's 362-frame ceiling")
+    p_slice.add_argument("--no-boundaries", action="store_true", help="Skip generating cut boundary verification strips")
     p_slice.add_argument("--no-clips", action="store_true", help="Skip writing raw shot mp4 slices")
+
+    # 2b. edit-cuts (non-destructive incremental cut adjustment)
+    p_ec = sub.add_parser("edit-cuts", parents=[shared], help="Non-destructively split, merge, delete, or shift shot cut boundaries")
+    p_ec.add_argument("--project", required=True, help="Project ID")
+    p_ec.add_argument("--split-shot", type=str, default=None, help="Split shot at global frame index: 'SHOT_ID:FRAME' (e.g. '002:48')")
+    p_ec.add_argument("--merge-shots", type=str, default=None, help="Merge contiguous shots into one single-cut shot: 'START_ID-END_ID'")
+    p_ec.add_argument("--delete-cut", type=int, default=None, help="Delete an interior cut boundary frame index, joining its two adjacent shots")
+    p_ec.add_argument("--adjust-cut", type=str, default=None, help="Move an interior cut boundary: 'OLD_FRAME:NEW_FRAME'")
 
     # 3. auto-cast
     p_cast = sub.add_parser("auto-cast", parents=[shared], help="Identify original characters per shot via VLM or host-Agent manifest")
@@ -84,75 +114,140 @@ def _build_parser() -> argparse.ArgumentParser:
     p_cast.add_argument("--dry-run", action="store_true", help="Simulate deterministic cast assignment without calling VLM API")
 
     # 4. set-shot
-    p_set = sub.add_parser("set-shot", parents=[shared], help="Batch override shot cast/mode/credits or merge adjacent shots")
+    p_set = sub.add_parser("set-shot", parents=[shared], help="Batch override shot cast/mode/extra-refs/credits/FL2VA/I2V-segments or merge shots")
     p_set.add_argument("--project", required=True, help="Project ID")
     p_set.add_argument("--shots", type=str, default=None, help="Shot selector (e.g. '002,003,005-007')")
     p_set.add_argument("--cast", type=str, default=None, help="Comma-separated char_id@variant in left-to-right order ('' to clear)")
+    p_set.add_argument("--extra-refs", type=str, default=None, help="Comma-separated extra angle refs (e.g. 'deepseek@school:side') or image paths ('' to clear)")
     p_set.add_argument("--source-chars", type=str, default=None, help="Pipe-separated ('|') original character appearance descriptions")
-    p_set.add_argument("--mode", choices=["ref2va", "i2v_fallback", "passthrough", "static_card"], default=None)
+    p_set.add_argument("--mode", choices=["ref2va", "fl2va", "i2v_fallback", "passthrough", "static_card"], default=None)
     p_set.add_argument("--description", type=str, default=None, help="English scene/action description")
     p_set.add_argument("--camera", type=str, default=None, help="English camera motion description")
     p_set.add_argument("--credits-json", type=str, default=None, help="JSON list of credit replacement objects or path to JSON file")
+    p_set.add_argument(
+        "--text-action",
+        choices=["", "ncop_skip", "keep", "erase", "replace_overlay", "static_card"],
+        default=None,
+        help="Per-shot override of project text_policy",
+    )
     p_set.add_argument("--static-card-image", type=str, default=None, help="Path to pre-rendered static card PNG")
     p_set.add_argument("--static-card-prompt", type=str, default=None, help="Prompt for generating static card PNG")
+    p_set.add_argument("--fl2va-first", type=str, default=None, help="Path to pre-rendered FL2VA first keyframe PNG")
+    p_set.add_argument("--fl2va-last", type=str, default=None, help="Path to pre-rendered FL2VA last keyframe PNG")
+    p_set.add_argument("--i2v-segments-json", type=str, default=None, help="JSON list of multi-segment I2V splits or path to JSON file")
     p_set.add_argument("--dissolve-tail-json", type=str, default=None, help="JSON object {start_frame,end_frame,source_from} for I2V tail dissolve")
     p_set.add_argument("--merge", type=str, default=None, help="Merge contiguous shot range (e.g. '024-026') into one multi-shot unit")
 
-    # 5. compile-prompts
+    # 5a. export-prompt-context (Host-Agent SSoT prompt authoring bundle)
+    p_epc = sub.add_parser("export-prompt-context", parents=[shared], help="Export contact sheets, cast specs, H3 specs, and Top-K Few-Shot prompts for Host-Agent authoring")
+    p_epc.add_argument("--project", required=True, help="Project ID")
+    p_epc.add_argument("--shots", type=str, default=None, help="Optional shot selector")
+    p_epc.add_argument("--top-k", type=int, default=2, help="Number of matched Few-Shot golden prompts per shot")
+    p_epc.add_argument("--out", type=Path, default=None, help="Optional custom output JSON path")
+
+    # 5b. compile-prompts
     p_comp = sub.add_parser("compile-prompts", parents=[shared], help="Compile and strictly validate official MiniMax H3 prompts")
     p_comp.add_argument("--project", required=True, help="Project ID")
     p_comp.add_argument("--shots", type=str, default=None, help="Optional shot selector")
     p_comp.add_argument("--use-llm", action="store_true", help="Allow LLM enrichment gated by strict H3 validator")
-    p_comp.add_argument("--overwrite", action="store_true", help="Recompile existing prompts")
+    p_comp.add_argument("--overwrite", action="store_true", help="Recompile existing on-disk prompts")
 
     # 6. validate-prompt
-    p_val = sub.add_parser("validate-prompt", parents=[shared], help="Strictly validate a Ref2VA or I2VA prompt file")
+    p_val = sub.add_parser("validate-prompt", parents=[shared], help="Strictly validate a Ref2VA, I2VA, or FL2VA prompt file")
     p_val.add_argument("--file", type=Path, required=True, help="Path to H3 prompt .txt file")
-    p_val.add_argument("--mode", choices=["ref2va", "i2va"], required=True, help="Prompt mode")
+    p_val.add_argument("--mode", choices=["ref2va", "i2va", "fl2va"], required=True, help="Prompt mode")
     p_val.add_argument("--expected-pictures", type=int, default=None, help="Expected number of <Picture N> reference portraits")
     p_val.add_argument("--expected-text", action="append", default=[], help="Expected verbatim quoted credit/subtitle text (repeatable)")
+    p_val.add_argument("--expected-duration", type=float, default=None, help="Expected FL2VA clip duration in seconds for end-frame timestamp check")
     p_val.add_argument("--expect-audio-ref", action="store_true", help="Require <Audio 1> binding in subject_definitions")
 
     # 7. render
-    p_ren = sub.add_parser("render", parents=[shared], help="Render shots on headless ComfyUI with GPU thermal guard and idempotent resume")
+    p_ren = sub.add_parser("render", parents=[shared], help="Render shots on headless ComfyUI with stage grouping, CPU-GPU overlap, and Prompt SSoT")
     p_ren.add_argument("--project", required=True, help="Project ID")
     p_ren.add_argument("--shots", type=str, default=None, help="Optional shot selector")
-    p_ren.add_argument("--dry-run", action="store_true", help="Generate and validate prompts & ComfyUI workflow JSONs without calling ComfyUI")
+    p_ren.add_argument("--dry-run", action="store_true", help="Validate Prompt SSoT & generate ComfyUI workflow JSONs without calling ComfyUI")
     p_ren.add_argument("--force", action="store_true", help="Force re-rendering even if shot is already rendered/approved")
-    p_ren.add_argument("--redraw-backend", choices=["auto", "openai", "comfyui"], default="auto", help="Backend for I2V first-frame / static card redraw")
+    p_ren.add_argument(
+        "--redraw-backend",
+        choices=["auto", "host_agent", "gemini", "openai", "comfyui"],
+        default="auto",
+        help="Backend for FL2VA / I2V keyframe redraw & static card generation (default: auto = host_agent -> gemini -> openai -> comfyui)",
+    )
 
     # 8. auto-qa
-    p_qa = sub.add_parser("auto-qa", parents=[shared], help="Run VLM or host-Agent QA review and automatic Ref2VA -> I2V fallback self-healing")
+    p_qa = sub.add_parser("auto-qa", parents=[shared], help="Run VLM or host-Agent QA review and Ref2VA -> FL2VA / I2V self-healing")
     p_qa.add_argument("--project", required=True, help="Project ID")
     p_qa.add_argument("--shots", type=str, default=None, help="Optional shot selector")
-    p_qa.add_argument("--export-pending", nargs="?", const="__DEFAULT__", default=None, help="Export pending QA grids manifest JSON for host Agent")
+    p_qa.add_argument("--export-pending", nargs="?", const="__DEFAULT__", default=None, help="Export pending QA grids + SSIM metrics manifest JSON for host Agent")
     p_qa.add_argument("--apply-review", type=Path, default=None, help="Apply host-Agent QA reviews JSON file through state machine")
-    p_qa.add_argument("--auto-heal", action="store_true", help="Automatically loop render -> QA -> retry / i2v_fallback until converged")
+    p_qa.add_argument("--auto-heal", action="store_true", help="Automatically loop render -> QA -> retry / fallback until converged")
     p_qa.add_argument("--max-rounds", type=int, default=4, help="Maximum self-healing loop rounds")
-    p_qa.add_argument("--redraw-backend", choices=["auto", "openai", "comfyui"], default="auto")
+    p_qa.add_argument(
+        "--fallback-policy",
+        choices=["recommend", "auto_i2v", "auto_fl2va"],
+        default=None,
+        help="Policy when Ref2VA reaches fallback_threshold (default: 'recommend' for Agent review, 'auto_i2v' for --auto-heal)",
+    )
+    p_qa.add_argument("--redraw-backend", choices=["auto", "host_agent", "gemini", "openai", "comfyui"], default="auto")
     p_qa.add_argument("--dry-run", action="store_true", help="Simulate VLM QA pass without calling external VLM API")
 
+    # 8b. approve (lock any historical attempt)
+    p_app = sub.add_parser("approve", parents=[shared], help="Manually approve and lock a specific historical attempt (or latest attempt) for a shot")
+    p_app.add_argument("--project", required=True, help="Project ID")
+    p_app.add_argument("--shot", required=True, help="Shot ID (e.g. '004')")
+    p_app.add_argument("--attempt", type=int, default=None, help="Attempt number to approve (defaults to latest attempt)")
+    p_app.add_argument("--note", type=str, default="", help="Optional approval note")
+
     # 9. assemble
-    p_asm = sub.add_parser("assemble", parents=[shared], help="Verify frame alignment, concat approved shots, mux audio, and build HTML QA report")
+    p_asm = sub.add_parser("assemble", parents=[shared], help="Verify frame alignment, concat approved shots, mux lossless audio, and build HTML QA report")
     p_asm.add_argument("--project", required=True, help="Project ID")
     p_asm.add_argument("--allow-unapproved", action="store_true", help="Allow partial preview assembly using raw/rendered fallbacks")
     p_asm.add_argument("--no-master", action="store_true", help="Skip building native high-res master video")
     p_asm.add_argument("--comparison", action="store_true", help="Also build side-by-side Original vs AI OP comparison video")
+    p_asm.add_argument("--comparison-layout", choices=["540p", "1080p", "4k"], default="540p", help="Comparison layout when --comparison is set")
     p_asm.add_argument("--skip-html-report", action="store_true", help="Skip generating output/qa_report.html")
 
-    # 10. upscale
-    p_up = sub.add_parser("upscale", parents=[shared], help="Upscale assembled OP to 1080p or 4K via ComfyUI SeedVR2 or Real-CUGAN CLI")
+    # 10. upscale (local SeedVR2 / ComfyUI Anime Model / Real-CUGAN + external master export/import/patch)
+    p_up = sub.add_parser("upscale", parents=[shared], help="Upscale to 1080p/4K (SeedVR2 / comfy_model / Real-CUGAN) or export/import/patch external upscaler videos")
     p_up.add_argument("--project", required=True, help="Project ID")
-    p_up.add_argument("--input", type=Path, default=None, help="Optional custom input video path (forces whole-video upscale)")
+    p_up.add_argument("--input", type=Path, default=None, help="Optional custom input video path")
     p_up.add_argument("--target", choices=["1080p", "4k"], default="1080p", help="Target output resolution")
-    p_up.add_argument("--backend", choices=["seedvr2", "realcugan"], default="seedvr2", help="Super-resolution engine")
-    p_up.add_argument("--chunk-frames", type=int, default=33, help="SeedVR2 frames per temporal chunk")
+    p_up.add_argument(
+        "--backend",
+        choices=["seedvr2", "comfy_model", "realcugan", "passthrough"],
+        default="seedvr2",
+        help="Super-resolution engine (`passthrough` is valid with --patch-shots)",
+    )
+    p_up.add_argument("--anime-model", type=str, default=None, help="Model filename for --backend comfy_model (e.g. 2x_AnimeJaNai_HD_V3_Compact.pth)")
+    p_up.add_argument("--chunk-frames", type=int, default=None, help="SeedVR2 frames per temporal chunk (default: VRAM-adaptive)")
     p_up.add_argument("--temporal-overlap", type=int, default=2, help="SeedVR2 overlap frames between chunks")
     p_up.add_argument("--seed", type=int, default=2609240900, help="SeedVR2 base seed")
     p_up.add_argument("--whole-video", action="store_true", help="Upscale assembled video in one pass instead of shot-aware mode")
+    p_up.add_argument("--export-master", action="store_true", help="Export clean BT.709/ProRes master for external upscaler (e.g. Topaz Astra 2)")
+    p_up.add_argument("--master-format", choices=["h264_bt709", "prores"], default="h264_bt709", help="Export format for --export-master")
+    p_up.add_argument("--import-upscaled", type=Path, default=None, help="Import externally upscaled video, verify frame count, and remux original audio")
+    p_up.add_argument("--import-label", type=str, default="external", help="Label suffix for imported upscaled output")
+    p_up.add_argument("--patch-shots", type=str, default=None, help="Replace ONLY selected shots (e.g. '005,012-014') inside --base-video")
+    p_up.add_argument("--base-video", type=Path, default=None, help="Base upscaled video path for --patch-shots")
     p_up.add_argument("--dry-run", action="store_true", help="Generate and validate upscale workflow JSONs without executing")
 
-    # 11. char (global dual-layer library management)
+    # 10b. overlay-credits (post-upscale zero-garble vector credits)
+    p_oc = sub.add_parser("overlay-credits", parents=[shared], help="Composite crisp vector RGBA staff credits post-upscale with frame-exact timing & bit-locked audio")
+    p_oc.add_argument("--project", required=True, help="Project ID")
+    p_oc.add_argument("--input", type=Path, default=None, help="Input assembled or upscaled video (defaults to highest-res output)")
+    p_oc.add_argument("--output", type=Path, default=None, help="Output video path")
+    p_oc.add_argument("--credits-json", type=str, default=None, help="Optional JSON list (or JSON file path) overriding timed credit overlays")
+    p_oc.add_argument("--crf", type=int, default=10, help="H.264 CRF quality (default: 10)")
+    p_oc.add_argument("--dry-run", action="store_true", help="Render overlay PNGs and preview FFmpeg filtergraph without encoding")
+
+    # 10c. compare (4K dual-1080p / 1080p / 540p side-by-side comparison)
+    p_cmp = sub.add_parser("compare", parents=[shared], help="Build Original vs AI Girl OP side-by-side comparison video (supports 4K 3840x2160 dual-1080p)")
+    p_cmp.add_argument("--project", required=True, help="Project ID")
+    p_cmp.add_argument("--input", type=Path, default=None, help="AI Girl OP video path (defaults to highest-res final output)")
+    p_cmp.add_argument("--layout", choices=["4k", "1080p", "540p"], default="4k", help="Output resolution layout (default: 4k)")
+    p_cmp.add_argument("--output", type=Path, default=None, help="Optional custom output video path")
+
+    # 11. char (global dual-layer library management + batch pack staging/QA)
     p_char = sub.add_parser("char", parents=[shared], help="Manage global char_id@variant reusable character asset library")
     char_sub = p_char.add_subparsers(dest="char_command", required=True)
 
@@ -181,16 +276,52 @@ def _build_parser() -> argparse.ArgumentParser:
     p_cg = char_sub.add_parser(
         "generate-variant",
         parents=[shared],
-        help="Auto-generate a new costume variant (e.g. gemini@idol) anchored on core_appearance_en + base portrait",
+        help="Generate a new costume variant into _staging/<variant>/ anchored on core_appearance_en + base portrait",
     )
     p_cg.add_argument("target_ref", help="Target char_id@new_variant (e.g. gemini@idol, claude@armor)")
     p_cg.add_argument("--outfit-desc", required=True, help="English description of the new costume/outfit")
     p_cg.add_argument("--outfit-zh", default="", help="Optional Chinese outfit description")
     p_cg.add_argument("--base-variant", default=None, help="Existing variant to anchor on (defaults to character default_variant)")
     p_cg.add_argument("--style-notes", default="", help="Optional art style override")
-    p_cg.add_argument("--backend", choices=["auto", "openai", "comfyui", "dry_run"], default="auto")
+    p_cg.add_argument("--style-ref-frame", type=Path, default=None, help="Optional target anime keyframe PNG to match cel-shading style")
+    p_cg.add_argument("--backend", choices=["auto", "host_agent", "gemini", "openai", "comfyui", "dry_run"], default="auto")
     p_cg.add_argument("--seed", type=int, default=2609250001)
+    p_cg.add_argument("--auto-approve", action="store_true", help="Commit immediately to character.json without _staging QA gate")
     p_cg.add_argument("--dry-run", action="store_true", help="Preview generated prompt & ComfyUI workflow without executing")
+
+    p_cp = char_sub.add_parser(
+        "generate-pack",
+        parents=[shared],
+        help="Batch-generate an entire anime costume pack into _staging/<variant>/ with a side-by-side QA review sheet",
+    )
+    p_cp.add_argument("variant_name", help="New costume variant name (e.g. 'idol', 'frieren_mage', 'cyberpunk')")
+    p_cp.add_argument("--outfit-desc", required=True, help="Default English outfit description for all selected characters")
+    p_cp.add_argument("--outfit-zh", default="", help="Optional Chinese outfit description")
+    p_cp.add_argument("--chars", default="all", help="Comma-separated char_ids (or 'all')")
+    p_cp.add_argument("--per-char-json", type=str, default=None, help="Optional JSON dict {char_id: outfit_en} or path to JSON file")
+    p_cp.add_argument("--base-variant", default=None, help="Existing base variant to anchor on")
+    p_cp.add_argument("--style-notes", default="", help="Optional art style override")
+    p_cp.add_argument("--style-ref-frame", type=Path, default=None, help="Optional target anime keyframe PNG for style matching")
+    p_cp.add_argument("--backend", choices=["auto", "host_agent", "gemini", "openai", "comfyui", "dry_run"], default="auto")
+    p_cp.add_argument("--seed-base", type=int, default=2609250100)
+    p_cp.add_argument("--dry-run", action="store_true", help="Preview pack prompts & workflows without executing")
+
+    p_cap = char_sub.add_parser("approve-variant", parents=[shared], help="Promote a QA-approved staged variant into character.json")
+    p_cap.add_argument("target_ref", help="Staged target char_id@variant")
+    p_cap.add_argument("--image", type=Path, default=None, help="Optional explicit portrait image path")
+    p_cap.add_argument("--outfit-desc", default=None, help="Optional override English outfit description")
+    p_cap.add_argument("--outfit-zh", default=None, help="Optional override Chinese outfit description")
+    p_cap.add_argument("--normalize", action="store_true", help="Center cover-crop portrait to 1024x1536 before committing")
+
+    p_crj = char_sub.add_parser("reject-variant", parents=[shared], help="Reject a staged variant without touching character.json")
+    p_crj.add_argument("target_ref", help="Staged target char_id@variant")
+    p_crj.add_argument("--reason", default="", help="Rejection diagnosis / reason")
+    p_crj.add_argument("--delete-image", action="store_true", help="Delete the staged PNG file")
+
+    p_car = char_sub.add_parser("add-ref", parents=[shared], help="Attach an auxiliary angle/expression reference image (side, back, closeup) to a variant")
+    p_car.add_argument("target_ref", help="Existing char_id@variant (e.g. deepseek@school)")
+    p_car.add_argument("--angle", required=True, help="Angle/detail key (e.g. side, back, closeup)")
+    p_car.add_argument("--image", type=Path, required=True, help="Path to auxiliary reference image")
 
     # 12. status
     p_st = sub.add_parser("status", parents=[shared], help="Inspect project progress, character library, GPU telemetry, and ComfyUI health")
@@ -219,6 +350,7 @@ def _handle_status(cfg: RuntimeConfig, args: argparse.Namespace) -> tuple[dict[s
         "ffprobe_bin": cfg.ffprobe_bin,
         "font_path": cfg.font_path,
         "comfyui_url": cfg.comfy.server_url,
+        "image_backend_priority": list(cfg.llm.image_backend_priority),
         "character_library_count": len(chars),
     }
     artifacts: list[str] = []
@@ -241,18 +373,33 @@ def _handle_status(cfg: RuntimeConfig, args: argparse.Namespace) -> tuple[dict[s
             "project_id": spec.get("project_id", args.project),
             "title": spec.get("title", args.project),
             "source_video": spec.get("source_video"),
+            "text_policy": plan.get("text_policy", spec.get("text_policy", "ncop_skip")),
             "frames": plan.get("frames"),
             "fps": plan.get("fps"),
             "shot_count": len(shots),
             "status_counts": status_counts,
             "mode_counts": mode_counts,
+            "fallback_recommended": [s["id"] for s in shots if s.get("status") == "fallback_recommended"],
             "needs_human": [s["id"] for s in shots if s.get("status") == "needs_human"],
-            "needs_rerun": [s["id"] for s in shots if s.get("status") in ("retry_ref2va", "fallback_i2v")],
+            "needs_rerun": [
+                s["id"] for s in shots if s.get("status") in ("retry_ref2va", "fallback_i2v", "fallback_fl2va")
+            ],
         }
         artifacts.append(str(paths.shot_plan_json))
         qa_html = paths.output_dir / "qa_report.html"
         if qa_html.is_file():
             artifacts.append(str(qa_html))
+        if paths.gpu_tuning_json.is_file():
+            try:
+                tuning = read_json(paths.gpu_tuning_json)
+                data["gpu_tuning"] = {
+                    "tuning_path": str(paths.gpu_tuning_json),
+                    "vram_gb": tuning.get("vram_gb"),
+                    "recommended_render": tuning.get("recommended_render"),
+                    "recommended_upscale": tuning.get("recommended_upscale"),
+                }
+            except Exception:
+                pass
     else:
         projects: list[str] = []
         if cfg.projects_dir.is_dir():
@@ -285,6 +432,20 @@ def _dispatch(cfg: RuntimeConfig, args: argparse.Namespace) -> tuple[str, str | 
     artifacts: list[str] = []
     warnings: list[str] = []
 
+    if cmd == "tune":
+        res = run_gpu_tuning(
+            cfg,
+            project_id=args.project,
+            apply_to_project=args.apply,
+            check_comfy=not args.no_comfy,
+        )
+        if res.get("tuning_path"):
+            artifacts.append(res["tuning_path"])
+        if res.get("applied_to_project_yaml"):
+            artifacts.append(res["applied_to_project_yaml"])
+        warnings.extend(res.get("bottlenecks", []))
+        return cmd, project_id, res, artifacts, warnings
+
     if cmd == "init":
         mappings = [parse_cli_mapping_spec(m) for m in args.mappings]
         res = init_project(
@@ -300,6 +461,7 @@ def _dispatch(cfg: RuntimeConfig, args: argparse.Namespace) -> tuple[str, str | 
             min_shot_frames=args.min_shot_frames,
             fallback_threshold=args.fallback_threshold,
             max_total_attempts=args.max_attempts,
+            text_policy=args.text_policy,
             overwrite=args.overwrite,
         )
         artifacts = [res["project_yaml"], res["shot_plan_json"]]
@@ -316,6 +478,39 @@ def _dispatch(cfg: RuntimeConfig, args: argparse.Namespace) -> tuple[str, str | 
             min_gap_frames=args.min_gap,
             custom_cuts=cuts,
             export_clips=not args.no_clips,
+            use_scenedetect=True if args.use_scenedetect else None,
+            auto_split_long=not args.no_auto_split,
+            export_boundaries=not args.no_boundaries,
+        )
+        artifacts = [res["shot_plan_json"], *res.get("overview_sheets", []), *res.get("cut_boundary_sheets", [])]
+        return cmd, project_id, res, artifacts, warnings
+
+    if cmd == "edit-cuts":
+        split_arg: tuple[str, int] | None = None
+        merge_arg: tuple[str, str] | None = None
+        adjust_arg: tuple[int, int] | None = None
+        if args.split_shot:
+            if ":" not in args.split_shot:
+                raise ValueError("--split-shot must use 'SHOT_ID:FRAME' format, e.g. '002:48'")
+            sid, fr = args.split_shot.split(":", 1)
+            split_arg = (sid.strip(), int(fr.strip()))
+        if args.merge_shots:
+            if "-" not in args.merge_shots:
+                raise ValueError("--merge-shots must use 'START_ID-END_ID' format, e.g. '002-003'")
+            a, b = args.merge_shots.split("-", 1)
+            merge_arg = (a.strip(), b.strip())
+        if args.adjust_cut:
+            if ":" not in args.adjust_cut:
+                raise ValueError("--adjust-cut must use 'OLD_FRAME:NEW_FRAME' format, e.g. '48:52'")
+            old_f, new_f = args.adjust_cut.split(":", 1)
+            adjust_arg = (int(old_f.strip()), int(new_f.strip()))
+        res = edit_cuts(
+            cfg,
+            args.project,
+            split_shot=split_arg,
+            merge_shots=merge_arg,
+            delete_cut=args.delete_cut,
+            adjust_cut=adjust_arg,
         )
         artifacts = [res["shot_plan_json"], *res.get("overview_sheets", [])]
         return cmd, project_id, res, artifacts, warnings
@@ -350,28 +545,45 @@ def _dispatch(cfg: RuntimeConfig, args: argparse.Namespace) -> tuple[str, str | 
         return cmd, project_id, res, artifacts, warnings
 
     if cmd == "set-shot":
-        cast_list = None
-        if args.cast is not None:
-            cast_list = [x.strip() for x in args.cast.split(",") if x.strip()]
-        src_chars = None
-        if args.source_chars is not None:
-            src_chars = [x.strip() for x in args.source_chars.split("|") if x.strip()]
+        cast_list = [x.strip() for x in args.cast.split(",") if x.strip()] if args.cast is not None else None
+        extra_refs_list = (
+            [x.strip() for x in args.extra_refs.split(",") if x.strip()] if args.extra_refs is not None else None
+        )
+        src_chars = (
+            [x.strip() for x in args.source_chars.split("|") if x.strip()] if args.source_chars is not None else None
+        )
         res = set_shot_override(
             cfg,
             args.project,
             shots_selector=args.shots,
             cast=cast_list,
+            extra_refs=extra_refs_list,
             source_characters=src_chars,
             mode=args.mode,
             description_en=args.description,
             camera_motion_en=args.camera,
             credits=_parse_json_arg(args.credits_json),
+            text_action=args.text_action,
             static_card_image=args.static_card_image,
             static_card_prompt=args.static_card_prompt,
+            fl2va_first_frame=args.fl2va_first,
+            fl2va_last_frame=args.fl2va_last,
+            i2v_segments=_parse_json_arg(args.i2v_segments_json),
             dissolve_tail=_parse_json_arg(args.dissolve_tail_json),
             merge_range=args.merge,
         )
         artifacts = [res["shot_plan_json"]]
+        return cmd, project_id, res, artifacts, warnings
+
+    if cmd == "export-prompt-context":
+        res = export_prompt_context(
+            cfg,
+            args.project,
+            shots_selector=args.shots,
+            top_k=args.top_k,
+            out_path=args.out,
+        )
+        artifacts = [res["context_path"]]
         return cmd, project_id, res, artifacts, warnings
 
     if cmd == "compile-prompts":
@@ -393,6 +605,7 @@ def _dispatch(cfg: RuntimeConfig, args: argparse.Namespace) -> tuple[str, str | 
             expected_picture_count=args.expected_pictures,
             expected_quoted_texts=args.expected_text or None,
             expect_audio_ref=args.expect_audio_ref,
+            expected_duration_sec=args.expected_duration,
         )
         if not report.valid:
             raise ValueError("; ".join(report.errors))
@@ -409,9 +622,11 @@ def _dispatch(cfg: RuntimeConfig, args: argparse.Namespace) -> tuple[str, str | 
             redraw_backend=args.redraw_backend,
         )
         for item in res.get("shots", []):
-            for key in ("aligned_video", "qa_grid", "workflow_path", "prompt_path"):
+            for key in ("aligned_video", "qa_grid", "workflow_path", "prompt_path", "task_manifest_path"):
                 if item.get(key):
                     artifacts.append(str(item[key]))
+            for tpath in item.get("pending_image_tasks", []) or []:
+                artifacts.append(str(tpath))
         return cmd, project_id, res, artifacts, warnings
 
     if cmd == "auto-qa":
@@ -423,7 +638,16 @@ def _dispatch(cfg: RuntimeConfig, args: argparse.Namespace) -> tuple[str, str | 
         if args.apply_review is not None:
             raw = read_json(args.apply_review)
             reviews = raw["reviews"] if isinstance(raw, dict) and "reviews" in raw else raw
-            res = apply_qa_reviews(cfg, args.project, reviews)
+            res = apply_qa_reviews(
+                cfg,
+                args.project,
+                reviews,
+                fallback_policy=args.fallback_policy or "recommend",
+            )
+            if res.get("fallback_recommended"):
+                warnings.append(
+                    f"Shots recommended for fallback selection (FL2VA / I2V): {', '.join(res['fallback_recommended'])}"
+                )
             if res.get("needs_human"):
                 warnings.append(f"Shots requiring manual review: {', '.join(res['needs_human'])}")
             return cmd, project_id, res, artifacts, warnings
@@ -434,10 +658,27 @@ def _dispatch(cfg: RuntimeConfig, args: argparse.Namespace) -> tuple[str, str | 
             auto_heal=args.auto_heal,
             max_heal_rounds=args.max_rounds,
             redraw_backend=args.redraw_backend,
+            fallback_policy=args.fallback_policy,
             dry_run=args.dry_run,
         )
+        if res.get("fallback_recommended"):
+            warnings.append(
+                f"Shots recommended for fallback selection (FL2VA / I2V): {', '.join(res['fallback_recommended'])}"
+            )
         if res.get("needs_human"):
             warnings.append(f"{len(res['needs_human'])} shot(s) reached max retries and need human review")
+        return cmd, project_id, res, artifacts, warnings
+
+    if cmd == "approve":
+        res = approve_shot_attempt(
+            cfg,
+            args.project,
+            args.shot,
+            attempt_no=args.attempt,
+            note=args.note,
+        )
+        if res.get("approved_video"):
+            artifacts.append(res["approved_video"])
         return cmd, project_id, res, artifacts, warnings
 
     if cmd == "assemble":
@@ -447,6 +688,7 @@ def _dispatch(cfg: RuntimeConfig, args: argparse.Namespace) -> tuple[str, str | 
             allow_unapproved=args.allow_unapproved,
             build_master=not args.no_master,
             build_comparison=args.comparison,
+            comparison_layout=args.comparison_layout,
             generate_html_report=not args.skip_html_report,
         )
         if res.get("assembled", {}).get("video_path"):
@@ -462,6 +704,46 @@ def _dispatch(cfg: RuntimeConfig, args: argparse.Namespace) -> tuple[str, str | 
         return cmd, project_id, res, artifacts, warnings
 
     if cmd == "upscale":
+        if args.export_master:
+            res = export_upscale_master(
+                cfg,
+                args.project,
+                fmt=args.master_format,
+                input_video=args.input,
+            )
+            artifacts.append(res["export_path"])
+            return cmd, project_id, res, artifacts, warnings
+        if args.import_upscaled is not None:
+            res = import_external_upscaled(
+                cfg,
+                args.project,
+                video_path=args.import_upscaled,
+                label=args.import_label,
+            )
+            if res.get("output", {}).get("video_path"):
+                artifacts.append(res["output"]["video_path"])
+            if res.get("manifest_path"):
+                artifacts.append(res["manifest_path"])
+            return cmd, project_id, res, artifacts, warnings
+        if args.patch_shots is not None:
+            if args.base_video is None:
+                raise ValueError("--patch-shots requires --base-video <upscaled_video_path>")
+            res = patch_upscaled_shots(
+                cfg,
+                args.project,
+                base_video=args.base_video,
+                shots_selector=args.patch_shots,
+                backend=args.backend,
+                anime_model=args.anime_model,
+                chunk_frames=args.chunk_frames,
+                temporal_overlap=args.temporal_overlap,
+                seed=args.seed,
+                dry_run=args.dry_run,
+            )
+            if res.get("output", {}).get("video_path"):
+                artifacts.append(res["output"]["video_path"])
+            return cmd, project_id, res, artifacts, warnings
+
         res = upscale_project(
             cfg,
             args.project,
@@ -471,6 +753,7 @@ def _dispatch(cfg: RuntimeConfig, args: argparse.Namespace) -> tuple[str, str | 
             chunk_frames=args.chunk_frames,
             temporal_overlap=args.temporal_overlap,
             seed=args.seed,
+            anime_model=args.anime_model,
             per_shot=not args.whole_video,
             dry_run=args.dry_run,
         )
@@ -478,6 +761,34 @@ def _dispatch(cfg: RuntimeConfig, args: argparse.Namespace) -> tuple[str, str | 
             artifacts.append(res["output"]["video_path"])
         if res.get("manifest_path"):
             artifacts.append(res["manifest_path"])
+        return cmd, project_id, res, artifacts, warnings
+
+    if cmd == "overlay-credits":
+        res = apply_credits_overlay(
+            cfg,
+            args.project,
+            input_video=args.input,
+            output_video=args.output,
+            credits_override=_parse_json_arg(args.credits_json),
+            crf=args.crf,
+            dry_run=args.dry_run,
+        )
+        if res.get("output_video"):
+            artifacts.append(res["output_video"])
+        if res.get("manifest_path"):
+            artifacts.append(res["manifest_path"])
+        return cmd, project_id, res, artifacts, warnings
+
+    if cmd == "compare":
+        res = build_comparison_video(
+            cfg,
+            args.project,
+            input_video=args.input,
+            layout=args.layout,
+            output_path=args.output,
+        )
+        if res.get("comparison_video"):
+            artifacts.append(res["comparison_video"])
         return cmd, project_id, res, artifacts, warnings
 
     if cmd == "char":
@@ -497,6 +808,7 @@ def _dispatch(cfg: RuntimeConfig, args: argparse.Namespace) -> tuple[str, str | 
                         "aliases": p.aliases,
                         "default_variant": p.default_variant,
                         "variants": sorted(p.variants.keys()),
+                        "extra_refs": {k: sorted(v.extra_ref_images.keys()) for k, v in p.variants.items() if v.extra_ref_images},
                         "core_appearance_en": p.core_appearance_en,
                     }
                 )
@@ -555,12 +867,72 @@ def _dispatch(cfg: RuntimeConfig, args: argparse.Namespace) -> tuple[str, str | 
                 base_variant=args.base_variant,
                 backend=args.backend,
                 style_notes_en=args.style_notes,
+                style_ref_frame=args.style_ref_frame,
                 seed=args.seed,
+                staged=not args.auto_approve,
+                auto_approve=args.auto_approve,
                 dry_run=args.dry_run,
             )
+            for key in ("staged_image", "task_manifest_path", "meta_path", "prompt_path"):
+                if res.get(key):
+                    artifacts.append(str(res[key]))
             if not res.get("dry_run") and res.get("character", {}).get("image_path"):
                 artifacts.append(res["character"]["image_path"])
             return sub_cmd, None, res, artifacts, warnings
+
+        if args.char_command == "generate-pack":
+            char_list = [c.strip() for c in args.chars.split(",") if c.strip()] if args.chars else ["all"]
+            per_char = _parse_json_arg(args.per_char_json)
+            if per_char is not None and not isinstance(per_char, dict):
+                raise ValueError("--per-char-json must be a JSON object mapping char_id -> outfit_en")
+            res = lib.generate_pack(
+                cfg,
+                args.variant_name,
+                args.outfit_desc,
+                char_ids=char_list,
+                outfit_zh=args.outfit_zh,
+                per_char_outfits=per_char,
+                base_variant=args.base_variant,
+                backend=args.backend,
+                style_notes_en=args.style_notes,
+                style_ref_frame=args.style_ref_frame,
+                seed_base=args.seed_base,
+                dry_run=args.dry_run,
+            )
+            if res.get("pack_manifest_path"):
+                artifacts.append(res["pack_manifest_path"])
+            if res.get("review_sheet_path"):
+                artifacts.append(res["review_sheet_path"])
+            return sub_cmd, None, res, artifacts, warnings
+
+        if args.char_command == "approve-variant":
+            res = lib.approve_variant(
+                args.target_ref,
+                image_override=args.image,
+                outfit_en=args.outfit_desc,
+                outfit_zh=args.outfit_zh,
+                normalize_portrait=args.normalize,
+            )
+            if res.get("character", {}).get("image_path"):
+                artifacts.append(res["character"]["image_path"])
+            return sub_cmd, None, res, artifacts, warnings
+
+        if args.char_command == "reject-variant":
+            res = lib.reject_variant(
+                args.target_ref,
+                reason=args.reason,
+                delete_staged_image=args.delete_image,
+            )
+            if res.get("meta_path"):
+                artifacts.append(res["meta_path"])
+            return sub_cmd, None, res, artifacts, warnings
+
+        if args.char_command == "add-ref":
+            resolved = lib.add_extra_ref(args.target_ref, args.angle, args.image)
+            extra_path = resolved.extra_ref_paths.get(safe_slug(args.angle.lower(), "angle"))
+            if extra_path:
+                artifacts.append(str(extra_path))
+            return sub_cmd, None, resolved.to_summary_dict(), artifacts, warnings
 
         raise ValueError(f"Unknown char subcommand: {args.char_command}")
 
@@ -629,8 +1001,6 @@ def main(argv: list[str] | None = None) -> int:
             error_message=str(exc),
         )
         return exit_code
-
-
     finally:
         close_logger_handlers()
 

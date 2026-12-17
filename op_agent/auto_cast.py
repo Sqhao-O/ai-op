@@ -14,8 +14,8 @@ import requests
 from .cast_library import CharacterLibrary
 from .config import ProjectPaths, RuntimeConfig
 from .ffmpeg_utils import snap_h3_frames
-from .models import SHOT_MODES, ShotUnit
-from .utils import read_json, utc_now_iso, write_json
+from .models import SHOT_MODES, TEXT_POLICIES, ShotUnit
+from .utils import read_json, read_yaml, utc_now_iso, write_json
 
 logger = logging.getLogger("op_agent.auto_cast")
 
@@ -29,35 +29,145 @@ def _parse_json_from_llm(text: str) -> Any:
     return json.loads(cleaned)
 
 
+def compute_merge_suggestions(shots: list[dict[str, Any]], *, max_frames: int = 362) -> list[dict[str, Any]]:
+    """Suggest contiguous multi-shot merge candidates (<= 362f) with shared cast or rapid short cuts."""
+    suggestions: list[dict[str, Any]] = []
+    i = 0
+    while i < len(shots):
+        s = shots[i]
+        if s.get("mode") != "ref2va" or not s.get("cast"):
+            i += 1
+            continue
+        run = [s]
+        run_frames = int(s.get("frames", 0))
+        run_cast = set(s.get("cast", []))
+        j = i + 1
+        while j < len(shots):
+            nxt = shots[j]
+            if nxt.get("mode") != "ref2va" or not nxt.get("cast"):
+                break
+            if int(run[-1]["end_frame"]) != int(nxt["start_frame"]):
+                break
+            nxt_frames = int(nxt.get("frames", 0))
+            if run_frames + nxt_frames > max_frames:
+                break
+            nxt_cast = set(nxt.get("cast", []))
+            union_cast = run_cast | nxt_cast
+            if not (run_cast & nxt_cast) or len(union_cast) > 3:
+                break
+            run.append(nxt)
+            run_frames += nxt_frames
+            run_cast = union_cast
+            j += 1
+        if len(run) >= 2 and any(int(x.get("frames", 0)) <= 48 for x in run):
+            suggestions.append(
+                {
+                    "merge_range": f"{run[0]['id']}-{run[-1]['id']}",
+                    "shot_ids": [x["id"] for x in run],
+                    "total_frames": run_frames,
+                    "shared_cast": sorted(run_cast),
+                    "reason": "contiguous_same_cast_with_short_cut",
+                    "command": f"op-agent edit-cuts --project <id> --merge-shots {run[0]['id']}-{run[-1]['id']}",
+                }
+            )
+            i = j
+        else:
+            i += 1
+    return suggestions
+
+
+def _apply_global_credits_policy(
+    credits: list[dict[str, Any]],
+    *,
+    text_policy: str,
+    global_credits: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Enrich detected shot credits with project `global_credits` and enforce anti-garble overlay policy."""
+    by_role = {str(c.get("role", "")).strip().lower(): c for c in global_credits if isinstance(c, dict) and c.get("role")}
+    by_orig = {
+        str(c.get("original_text", "")).strip().lower(): c
+        for c in global_credits
+        if isinstance(c, dict) and c.get("original_text")
+    }
+    default_mode = {
+        "ncop_skip": "keep",
+        "keep": "keep",
+        "erase": "erase",
+        "replace_overlay": "overlay",
+    }.get(text_policy, "overlay")
+
+    normalized: list[dict[str, Any]] = []
+    for item in credits:
+        if not isinstance(item, dict):
+            continue
+        c = dict(item)
+        role_k = str(c.get("role", "")).strip().lower()
+        orig_k = str(c.get("original_text", "")).strip().lower()
+        matched = by_orig.get(orig_k) or by_role.get(role_k)
+        if matched:
+            if not c.get("replacement_text") and matched.get("replacement_text"):
+                c["replacement_text"] = matched["replacement_text"]
+            for k in ("orientation", "position_hint", "x_ratio", "y_ratio", "font_size", "color", "stroke_color"):
+                if c.get(k) in (None, "", "auto") and matched.get(k) not in (None, ""):
+                    c[k] = matched[k]
+        if not c.get("mode"):
+            c["mode"] = default_mode
+        normalized.append(c)
+    return normalized
+
+
 def export_cast_manifest(cfg: RuntimeConfig, project_id: str, out_path: Path | None = None) -> dict[str, Any]:
-    """Export compact contact-sheet manifest so a host AI Agent can visually inspect & return cast decisions."""
+    """Export compact contact-sheet manifest so a host AI Agent can visually inspect & return cast/text decisions."""
     paths = ProjectPaths.for_project(cfg, project_id)
+    project_spec = read_yaml(paths.project_yaml) if paths.project_yaml.is_file() else {}
     plan = read_json(paths.shot_plan_json)
+    text_policy = str(plan.get("text_policy") or project_spec.get("text_policy") or "ncop_skip")
+    global_credits = list(plan.get("global_credits") or project_spec.get("global_credits") or [])
+
     manifest = {
         "project_id": project_id,
+        "text_policy": text_policy,
+        "global_credits": global_credits,
         "instruction": (
-            "Inspect each shot's 3-frame contact_sheet_path (and overview_sheets). For each shot return: "
-            "id, mode ('ref2va' | 'passthrough' | 'static_card'), cast (ordered left-to-right char_id@variant list), "
-            "source_characters (matching visual description of each original character), description_en, camera_motion_en, credits."
+            "Inspect each shot's 3-frame contact_sheet_path, overview_sheets, and cut_boundary_sheets. "
+            "For each shot return: id, mode ('ref2va' | 'fl2va' | 'passthrough' | 'static_card'), "
+            "cast (ordered left-to-right char_id@variant list), extra_refs (optional e.g. 'deepseek@school:side'), "
+            "source_characters (matching visual description of each original character), description_en, camera_motion_en, "
+            "text_action (optional override of text_policy), and credits (list of detected on-screen staff credits / title / prop text). "
+            "ANTI-GARBLE RULE: Never ask H3 video diffusion to synthesize small staff credit overlays; set credit.mode='overlay' "
+            "or 'erase' so H3 cleanly removes old credits and `op-agent overlay-credits` composites crisp vector credits at 1080p/4K. "
+            "Route static full-screen title cards or prop cards to mode='static_card'."
         ),
         "cast_mappings": plan.get("cast_mappings", []),
         "overview_sheets": plan.get("overview_sheets", []),
+        "cut_boundary_sheets": plan.get("cut_boundary_sheets", []),
+        "merge_suggestions": compute_merge_suggestions(plan.get("shots", [])),
         "shots": [
             {
                 "id": s["id"],
                 "frames": s["frames"],
+                "start_frame": s["start_frame"],
+                "end_frame": s["end_frame"],
                 "start_seconds": s["start_seconds"],
                 "end_seconds": s["end_seconds"],
                 "contact_sheet_path": s.get("contact_sheet_path", ""),
                 "current_mode": s.get("mode", "ref2va"),
                 "current_cast": s.get("cast", []),
+                "current_credits": s.get("credits", []),
             }
             for s in plan.get("shots", [])
         ],
     }
     target = out_path or (paths.runtime_dir / "auto_cast_manifest.json")
     write_json(target, manifest)
-    return {"manifest_path": str(target), "shot_count": len(manifest["shots"]), "overview_sheets": manifest["overview_sheets"]}
+    return {
+        "manifest_path": str(target),
+        "shot_count": len(manifest["shots"]),
+        "text_policy": text_policy,
+        "overview_sheets": manifest["overview_sheets"],
+        "cut_boundary_sheets": manifest["cut_boundary_sheets"],
+        "merge_suggestions": manifest["merge_suggestions"],
+    }
 
 
 def apply_cast_decisions(
@@ -67,9 +177,12 @@ def apply_cast_decisions(
 ) -> dict[str, Any]:
     """Apply structured cast/mode/description/credits decisions to `shot_plan.json` with character-library validation."""
     paths = ProjectPaths.for_project(cfg, project_id)
+    project_spec = read_yaml(paths.project_yaml) if paths.project_yaml.is_file() else {}
     plan = read_json(paths.shot_plan_json)
     lib = CharacterLibrary(cfg.library_dir)
     by_id = {s["id"]: s for s in plan.get("shots", [])}
+    text_policy = str(plan.get("text_policy") or project_spec.get("text_policy") or "ncop_skip")
+    global_credits = list(plan.get("global_credits") or project_spec.get("global_credits") or [])
 
     updated: list[str] = []
     mode_counts: dict[str, int] = {}
@@ -87,25 +200,40 @@ def apply_cast_decisions(
         raw_cast = list(item.get("cast", shot.get("cast", [])))
         normalized_cast = [lib.resolve(ref).ref for ref in raw_cast]
 
+        raw_credits = list(item.get("credits", shot.get("credits", [])))
+        credits = _apply_global_credits_policy(raw_credits, text_policy=text_policy, global_credits=global_credits)
+
         # Auto-promote empty shots with no credits to passthrough when mode was left default
-        credits = list(item.get("credits", shot.get("credits", [])))
         if "mode" not in item and not normalized_cast and not credits:
             mode = "passthrough"
 
         shot["mode"] = mode
         shot["cast"] = normalized_cast
+        if "extra_refs" in item:
+            shot["extra_refs"] = list(item["extra_refs"])
         if "source_characters" in item:
             shot["source_characters"] = list(item["source_characters"])
         if "description_en" in item:
             shot["description_en"] = str(item["description_en"])
         if "camera_motion_en" in item:
             shot["camera_motion_en"] = str(item["camera_motion_en"])
-        if "credits" in item:
+        if "credits" in item or credits != shot.get("credits"):
             shot["credits"] = credits
+        if "text_action" in item:
+            ta = str(item["text_action"]).strip().lower()
+            if ta and ta not in (*TEXT_POLICIES, "static_card"):
+                raise ValueError(f"Invalid text_action '{ta}' for shot {sid}")
+            shot["text_action"] = ta
         if "static_card_prompt" in item:
             shot["static_card_prompt"] = str(item["static_card_prompt"])
         if "static_card_image" in item:
             shot["static_card_image"] = str(item["static_card_image"])
+        if "fl2va_first_frame" in item:
+            shot["fl2va_first_frame"] = str(item["fl2va_first_frame"])
+        if "fl2va_last_frame" in item:
+            shot["fl2va_last_frame"] = str(item["fl2va_last_frame"])
+        if "i2v_segments" in item:
+            shot["i2v_segments"] = list(item["i2v_segments"])
         if mode == "passthrough":
             shot["status"] = "approved"
         else:
@@ -114,12 +242,15 @@ def apply_cast_decisions(
         updated.append(sid)
         mode_counts[mode] = mode_counts.get(mode, 0) + 1
 
+    merge_suggestions = compute_merge_suggestions(plan.get("shots", []))
+    plan["merge_suggestions"] = merge_suggestions
     plan["updated_at"] = utc_now_iso()
     write_json(paths.shot_plan_json, plan)
     return {
         "project_id": project_id,
         "updated_count": len(updated),
         "mode_counts": mode_counts,
+        "merge_suggestions": merge_suggestions,
         "shot_plan_json": str(paths.shot_plan_json),
     }
 
@@ -193,16 +324,24 @@ def auto_cast_with_vlm(
                     {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_encode_image_b64(img_path)}"}}
                 )
 
+    text_policy = str(plan.get("text_policy") or "ncop_skip")
+    global_credits = plan.get("global_credits") or []
+
     system_prompt = (
-        "You are an anime OP storyboard and character identification expert. "
+        "You are an anime OP storyboard, character identification, and text/credits detection expert. "
         "Given original character descriptions/references and 3-frame shot contact sheets (START / MIDDLE / END), "
-        "identify which mapped original characters appear in each shot, ordered strictly LEFT-TO-RIGHT by screen position.\n"
+        "identify which mapped original characters appear in each shot, ordered strictly LEFT-TO-RIGHT by screen position, "
+        "and detect any visible staff credit overlays, title cards, or in-world prop text.\n"
+        f"Project text_policy = '{text_policy}'. Global credits config: {json.dumps(global_credits, ensure_ascii=False)}.\n"
         "Classification rules:\n"
         "1. If one or more mapped characters appear -> mode='ref2va', cast=[target_refs in left-to-right order], "
         "source_characters=[matching brief visual description in English of each original character in this shot].\n"
         "2. If NO mapped character appears and the shot is pure scenery, props, transitions, or generic unidentifiable extras -> mode='passthrough', cast=[].\n"
         "3. If the shot is a static title card or graphic prop card with large replaceable text -> mode='static_card', cast=[].\n"
-        "Return ONLY a JSON array of objects with keys: id, mode, cast, source_characters, description_en, camera_motion_en."
+        "4. If on-screen staff credits appear in a shot (when text_policy is 'erase' or 'replace_overlay'), list them in `credits` as "
+        "[{\"role\": ..., \"original_text\": ..., \"position_hint\": ..., \"orientation\": \"horizontal|vertical_upright|vertical_cw90\", "
+        "\"mode\": \"overlay|erase|keep|in_video\"}]. Never ask video diffusion to synthesize small staff credits: use mode='overlay' or 'erase'.\n"
+        "Return ONLY a JSON array of objects with keys: id, mode, cast, source_characters, description_en, camera_motion_en, credits."
     )
 
     all_decisions: list[dict[str, Any]] = []
@@ -276,13 +415,18 @@ def set_shot_override(
     *,
     shots_selector: str | None = None,
     cast: list[str] | None = None,
+    extra_refs: list[str] | None = None,
     source_characters: list[str] | None = None,
     mode: str | None = None,
     description_en: str | None = None,
     camera_motion_en: str | None = None,
     credits: list[dict[str, Any]] | None = None,
+    text_action: str | None = None,
     static_card_image: str | None = None,
     static_card_prompt: str | None = None,
+    fl2va_first_frame: str | None = None,
+    fl2va_last_frame: str | None = None,
+    i2v_segments: list[dict[str, Any]] | None = None,
     dissolve_tail: dict[str, Any] | None = None,
     merge_range: str | None = None,
 ) -> dict[str, Any]:
@@ -363,6 +507,8 @@ def set_shot_override(
         s = by_id[sid]
         if normalized_cast is not None:
             s["cast"] = normalized_cast
+        if extra_refs is not None:
+            s["extra_refs"] = list(extra_refs)
         if source_characters is not None:
             s["source_characters"] = source_characters
         if mode is not None:
@@ -374,10 +520,21 @@ def set_shot_override(
             s["camera_motion_en"] = camera_motion_en
         if credits is not None:
             s["credits"] = credits
+        if text_action is not None:
+            ta = text_action.strip().lower()
+            if ta and ta not in (*TEXT_POLICIES, "static_card"):
+                raise ValueError(f"Invalid text_action '{ta}'; expected one of {(*TEXT_POLICIES, 'static_card')}")
+            s["text_action"] = ta
         if static_card_image is not None:
             s["static_card_image"] = static_card_image
         if static_card_prompt is not None:
             s["static_card_prompt"] = static_card_prompt
+        if fl2va_first_frame is not None:
+            s["fl2va_first_frame"] = fl2va_first_frame
+        if fl2va_last_frame is not None:
+            s["fl2va_last_frame"] = fl2va_last_frame
+        if i2v_segments is not None:
+            s["i2v_segments"] = i2v_segments
         if dissolve_tail is not None:
             s["dissolve_tail"] = dissolve_tail
 

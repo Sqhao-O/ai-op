@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-import base64
 import logging
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import requests
+from PIL import Image, ImageDraw, ImageOps
 
 from .config import RuntimeConfig
+from .image_backends import execute_image_task, normalize_image_aspect_ratio, resolve_image_backend
 from .models import CharacterProfile, CharacterVariant
 from .utils import read_json, safe_slug, sha256_file, utc_now_iso, write_json
 
@@ -310,6 +310,7 @@ class ResolvedCharacter:
     profile: CharacterProfile
     variant: CharacterVariant
     image_path: Path
+    extra_ref_paths: dict[str, Path] = field(default_factory=dict)
 
     @property
     def combined_appearance_en(self) -> str:
@@ -326,6 +327,8 @@ class ResolvedCharacter:
             "anatomy_constraints_en": self.profile.anatomy_constraints_en,
             "image_path": str(self.image_path),
             "image_sha256": self.variant.image_sha256,
+            "extra_refs": {k: str(v) for k, v in self.extra_ref_paths.items()},
+            "style_ref_note": self.variant.style_ref_note,
         }
 
 
@@ -345,8 +348,24 @@ def parse_char_ref(ref: str, default_variant: str = "school") -> tuple[str, str]
     return char_id, variant
 
 
+def parse_char_angle_ref(ref: str, default_variant: str = "school") -> tuple[str, str, str | None]:
+    """Parse `char_id@variant:angle` (or `char_id@variant` / `char_id`) into `(char_id, variant, angle)`."""
+    cleaned = ref.strip()
+    if not cleaned:
+        raise ValueError("Empty character reference")
+    angle: str | None = None
+    if ":" in cleaned:
+        base_part, angle_part = cleaned.rsplit(":", 1)
+        angle = safe_slug(angle_part.strip().lower(), "")
+        if not angle:
+            raise ValueError(f"Invalid angle qualifier in reference: {ref!r}")
+        cleaned = base_part.strip()
+    char_id, variant = parse_char_ref(cleaned, default_variant=default_variant)
+    return char_id, variant, angle
+
+
 class CharacterLibrary:
-    """Manages the reusable `library/characters/<char_id>/` dual-layer asset store."""
+    """Manages the reusable `library/characters/<char_id>/` dual-layer asset store + staging QA gate."""
 
     def __init__(self, library_dir: Path):
         self.library_dir = Path(library_dir)
@@ -357,11 +376,16 @@ class CharacterLibrary:
     def profile_path(self, char_id: str) -> Path:
         return self.char_dir(char_id) / "character.json"
 
+    def staging_dir(self, variant_name: str) -> Path:
+        return self.library_dir / "_staging" / safe_slug(variant_name.lower(), "variant")
+
     def list_characters(self) -> list[CharacterProfile]:
         if not self.library_dir.is_dir():
             return []
         profiles: list[CharacterProfile] = []
         for entry in sorted(self.library_dir.iterdir()):
+            if entry.name.startswith("_"):
+                continue
             pfile = entry / "character.json"
             if entry.is_dir() and pfile.is_file():
                 profiles.append(CharacterProfile.from_dict(read_json(pfile)))
@@ -379,7 +403,10 @@ class CharacterLibrary:
         raise KeyError(f"Character not found in library: {char_id_or_alias!r}")
 
     def resolve(self, ref: str, *, require_image: bool = True) -> ResolvedCharacter:
-        raw_char, raw_var = parse_char_ref(ref, default_variant="") if "@" in ref else (ref.strip().lower(), "")
+        cleaned = ref.strip()
+        if ":" in cleaned:
+            cleaned = cleaned.rsplit(":", 1)[0].strip()
+        raw_char, raw_var = parse_char_ref(cleaned, default_variant="") if "@" in cleaned else (cleaned.lower(), "")
         profile = self.get_profile(raw_char)
         variant_name = raw_var or profile.default_variant
         if variant_name not in profile.variants:
@@ -390,9 +417,15 @@ class CharacterLibrary:
                 f"Generate it with: op-agent char generate-variant {profile.char_id}@{variant_name} --outfit-desc '...'"
             )
         variant = profile.variants[variant_name]
-        image_path = (self.char_dir(profile.char_id) / variant.image).resolve()
+        cdir = self.char_dir(profile.char_id)
+        image_path = (cdir / variant.image).resolve()
         if require_image and not image_path.is_file():
             raise FileNotFoundError(f"Character variant image missing: {image_path}")
+        extra_paths: dict[str, Path] = {}
+        for angle, rel in variant.extra_ref_images.items():
+            ep = (cdir / rel).resolve()
+            if ep.is_file():
+                extra_paths[angle] = ep
         return ResolvedCharacter(
             ref=f"{profile.char_id}@{variant_name}",
             char_id=profile.char_id,
@@ -400,7 +433,27 @@ class CharacterLibrary:
             profile=profile,
             variant=variant,
             image_path=image_path,
+            extra_ref_paths=extra_paths,
         )
+
+    def resolve_image_ref(self, ref: str, *, require_image: bool = True) -> tuple[ResolvedCharacter, Path, str | None]:
+        """Resolve `char_id@variant` or `char_id@variant:angle` to `(ResolvedCharacter, image_path, angle)`."""
+        char_id, variant_name, angle = parse_char_angle_ref(ref, default_variant="") if "@" in ref else (
+            ref.split(":", 1)[0].strip().lower(),
+            "",
+            safe_slug(ref.split(":", 1)[1].strip().lower(), "") if ":" in ref else None,
+        )
+        base_ref = f"{char_id}@{variant_name}" if variant_name else char_id
+        resolved = self.resolve(base_ref, require_image=require_image)
+        if not angle:
+            return resolved, resolved.image_path, None
+        if angle not in resolved.extra_ref_paths:
+            avail = ", ".join(sorted(resolved.extra_ref_paths.keys())) or "(none)"
+            raise KeyError(
+                f"Extra reference angle '{angle}' not found for {resolved.ref}. Available angles: {avail}. "
+                f"Add one via: op-agent char add-ref {resolved.ref} --angle {angle} --image <path>"
+            )
+        return resolved, resolved.extra_ref_paths[angle], angle
 
     def save_profile(self, profile: CharacterProfile) -> Path:
         cdir = self.char_dir(profile.char_id)
@@ -420,13 +473,14 @@ class CharacterLibrary:
                     "aliases": p.aliases,
                     "default_variant": p.default_variant,
                     "variants": sorted(p.variants.keys()),
+                    "extra_refs": {k: sorted(v.extra_ref_images.keys()) for k, v in p.variants.items() if v.extra_ref_images},
                     "core_appearance_en": p.core_appearance_en,
                     "core_appearance_zh": p.core_appearance_zh,
                 }
             )
         return write_json(
             self.library_dir / "index.json",
-            {"schema": 2, "updated_at": utc_now_iso(), "count": len(entries), "characters": entries},
+            {"schema": 3, "updated_at": utc_now_iso(), "count": len(entries), "characters": entries},
         )
 
     def register_variant(
@@ -439,6 +493,8 @@ class CharacterLibrary:
         outfit_zh: str = "",
         generation_prompt: str = "",
         tags: list[str] | None = None,
+        style_ref_note: str = "",
+        extra_ref_images: dict[str, str] | None = None,
     ) -> ResolvedCharacter:
         profile = self.get_profile(char_id)
         vname = safe_slug(variant_name.lower(), "variant")
@@ -448,6 +504,9 @@ class CharacterLibrary:
         dst = vdir / f"{vname}{ext}"
         if image_source.resolve() != dst.resolve():
             shutil.copy2(image_source, dst)
+        existing_extras = dict(profile.variants[vname].extra_ref_images) if vname in profile.variants else {}
+        if extra_ref_images:
+            existing_extras.update(extra_ref_images)
         variant = CharacterVariant(
             variant=vname,
             image=f"variants/{dst.name}",
@@ -456,11 +515,36 @@ class CharacterLibrary:
             outfit_zh=outfit_zh.strip(),
             generation_prompt=generation_prompt.strip(),
             tags=list(tags or [vname]),
+            extra_ref_images=existing_extras,
+            style_ref_note=style_ref_note.strip(),
             created_at=utc_now_iso(),
         )
         profile.variants[vname] = variant
         self.save_profile(profile)
         return self.resolve(f"{profile.char_id}@{vname}")
+
+    def add_extra_ref(
+        self,
+        target_ref: str,
+        angle: str,
+        image_source: Path,
+    ) -> ResolvedCharacter:
+        """Attach an auxiliary angle/expression reference image (e.g. `side`, `back`, `closeup`) to a variant."""
+        resolved = self.resolve(target_ref)
+        angle_slug = safe_slug(angle.lower(), "angle")
+        src = Path(image_source).expanduser().resolve()
+        if not src.is_file():
+            raise FileNotFoundError(f"Extra reference image not found: {src}")
+        vdir = self.char_dir(resolved.char_id) / "variants"
+        vdir.mkdir(parents=True, exist_ok=True)
+        ext = src.suffix.lower() or ".png"
+        dst = vdir / f"{resolved.variant_name}_{angle_slug}{ext}"
+        if src != dst.resolve():
+            shutil.copy2(src, dst)
+        profile = self.get_profile(resolved.char_id)
+        profile.variants[resolved.variant_name].extra_ref_images[angle_slug] = f"variants/{dst.name}"
+        self.save_profile(profile)
+        return self.resolve(resolved.ref)
 
     def build_variant_generation_prompt(
         self,
@@ -468,6 +552,8 @@ class CharacterLibrary:
         variant_name: str,
         outfit_desc_en: str,
         style_notes_en: str = "",
+        *,
+        has_style_ref: bool = False,
     ) -> str:
         """Build an identity-locked anime character-sheet outfit redesign prompt."""
         style = style_notes_en.strip() or (
@@ -475,14 +561,22 @@ class CharacterLibrary:
             "natural 6.5-head anime proportions, plain warm-white background, full-body front view "
             "with entire head, hair, accessories, tail (if any), and shoes inside frame, relaxed standing pose, both hands empty"
         )
+        style_ref_clause = (
+            "\nTARGET ANIME STYLE REFERENCE (Picture 2): Match the exact anime lineweight, cel-shading palette, "
+            "eye rendering, and lighting aesthetic of the target anime frame (Picture 2), while keeping a plain clean "
+            "studio background and strictly preserving the character's identity from Picture 1."
+            if has_style_ref
+            else ""
+        )
         return (
             f"Create ONE full-body front-view anime character reference sheet for '{profile.display_name}' "
             f"(variant: {variant_name}).\n"
-            f"IDENTITY ANCHOR (preserve strictly from the reference portrait): {profile.core_appearance_en}. "
+            f"IDENTITY ANCHOR (preserve strictly from Picture 1): {profile.core_appearance_en}. "
             f"Anatomy rule: {profile.anatomy_constraints_en}. "
             f"Keep her recognizable brand motif ({profile.emblem_en or 'signature hair accessory and color palette'}) "
             f"integrated naturally as a compact badge or accessory.\n"
-            f"NEW OUTFIT (replace previous clothes completely): {outfit_desc_en.strip()}.\n"
+            f"NEW OUTFIT (replace previous clothes completely): {outfit_desc_en.strip()}."
+            f"{style_ref_clause}\n"
             f"STYLE & FRAMING: {style}. One character only, no extra people, no text overlays, no watermarks, "
             f"no split panels or floating UI."
         )
@@ -495,29 +589,52 @@ class CharacterLibrary:
         *,
         outfit_zh: str = "",
         base_variant: str | None = None,
-        backend: str = "auto",  # auto | openai | comfyui | dry_run
+        backend: str = "auto",  # auto | host_agent | gemini | openai | comfyui | dry_run
         style_notes_en: str = "",
+        style_ref_frame: Path | None = None,
         seed: int = 2609250001,
+        staged: bool = True,
+        auto_approve: bool = False,
         dry_run: bool = False,
     ) -> dict[str, Any]:
-        """Generate a new costume variant portrait anchored on core_appearance_en + base portrait."""
+        """Generate a new costume variant portrait anchored on core_appearance_en + base portrait.
+
+        Writes to `library/characters/_staging/<variant>/` by default so the Agent/user can visually QA before
+        committing via `approve_variant` (unless `auto_approve=True` or `staged=False`).
+        """
         char_id, variant_name = parse_char_ref(target_ref)
         profile = self.get_profile(char_id)
         base_name = base_variant or profile.default_variant
         base = self.resolve(f"{profile.char_id}@{base_name}")
-        prompt = self.build_variant_generation_prompt(profile, variant_name, outfit_desc_en, style_notes_en)
 
+        style_frame_path: Path | None = None
+        if style_ref_frame:
+            cand = Path(style_ref_frame).expanduser().resolve()
+            if not cand.is_file():
+                raise FileNotFoundError(f"Style reference anime frame not found: {cand}")
+            style_frame_path = cand
+
+        prompt = self.build_variant_generation_prompt(
+            profile,
+            variant_name,
+            outfit_desc_en,
+            style_notes_en,
+            has_style_ref=style_frame_path is not None,
+        )
+
+        vslug = safe_slug(variant_name)
+        sdir = self.staging_dir(vslug)
         vdir = self.char_dir(profile.char_id) / "variants"
-        vdir.mkdir(parents=True, exist_ok=True)
-        out_path = vdir / f"{safe_slug(variant_name)}.png"
-        prompt_path = vdir / f"{safe_slug(variant_name)}.prompt.txt"
+        target_dir = sdir if (staged and not auto_approve) else vdir
+        out_path = target_dir / (f"{profile.char_id}.png" if (staged and not auto_approve) else f"{vslug}.png")
+        prompt_path = target_dir / (f"{profile.char_id}.prompt.txt" if (staged and not auto_approve) else f"{vslug}.prompt.txt")
+        meta_path = sdir / f"{profile.char_id}.meta.json"
+        task_path = sdir / f"{profile.char_id}.image_task.json"
 
-        chosen_backend = backend
-        if chosen_backend == "auto":
-            if cfg.llm.image_api_key:
-                chosen_backend = "openai"
-            else:
-                chosen_backend = "comfyui"
+        chosen_backend = resolve_image_backend(cfg, requested=backend, allow_host_agent=True)
+        ref_images: list[Path] = [base.image_path]
+        if style_frame_path:
+            ref_images.append(style_frame_path)
 
         if dry_run or chosen_backend == "dry_run":
             from .workflows import build_redraw_workflow
@@ -525,122 +642,335 @@ class CharacterLibrary:
             wf = build_redraw_workflow(
                 cfg=cfg,
                 source_image_name=base.image_path.name,
-                ref_image_names=[base.image_path.name],
+                ref_image_names=[p.name for p in ref_images[1:]],
                 prompt=prompt,
-                filename_prefix=f"character_library/{profile.char_id}/{variant_name}",
+                filename_prefix=f"character_library/{profile.char_id}/{vslug}",
                 seed=seed,
                 width=1024,
                 height=1536,
             )
             return {
                 "dry_run": True,
-                "target_ref": f"{profile.char_id}@{variant_name}",
+                "target_ref": f"{profile.char_id}@{vslug}",
                 "base_ref": base.ref,
                 "base_image": str(base.image_path),
+                "style_ref_frame": str(style_frame_path) if style_frame_path else None,
                 "backend": chosen_backend,
+                "staged": bool(staged and not auto_approve),
                 "output_path": str(out_path),
                 "prompt": prompt,
                 "workflow_preview": wf,
             }
 
+        target_dir.mkdir(parents=True, exist_ok=True)
+        sdir.mkdir(parents=True, exist_ok=True)
         prompt_path.write_text(prompt + "\n", encoding="utf-8")
 
-        if chosen_backend == "openai":
-            _generate_image_openai_edit(
-                api_base=cfg.llm.image_api_base,
-                api_key=cfg.llm.image_api_key,
-                model=cfg.llm.image_model,
-                reference_images=[base.image_path],
-                prompt=prompt,
-                output_path=out_path,
-                size="1024x1536",
-                timeout=cfg.llm.timeout_sec,
-            )
-        elif chosen_backend == "comfyui":
-            from .comfy_client import ComfyClient
-            from .workflows import build_redraw_workflow
+        exec_res = execute_image_task(
+            cfg=cfg,
+            task_id=f"char_{profile.char_id}_{vslug}",
+            purpose="character_variant_generation",
+            prompt=prompt,
+            reference_images=ref_images,
+            output_path=out_path,
+            task_manifest_path=task_path,
+            width=1024,
+            height=1536,
+            backend=chosen_backend,
+            allow_host_agent=True,
+            reuse_existing=True,
+            seed=seed,
+            comfy_filename_prefix=f"character_library/{profile.char_id}/{vslug}",
+            extra_manifest_meta={
+                "target_ref": f"{profile.char_id}@{vslug}",
+                "base_ref": base.ref,
+                "outfit_en": outfit_desc_en,
+                "outfit_zh": outfit_zh,
+                "style_ref_frame": str(style_frame_path) if style_frame_path else "",
+            },
+        )
 
-            client = ComfyClient(cfg.comfy)
-            uploaded = client.upload_file(base.image_path)
-            wf = build_redraw_workflow(
-                cfg=cfg,
-                source_image_name=uploaded,
-                ref_image_names=[uploaded],
-                prompt=prompt,
-                filename_prefix=f"character_library/{profile.char_id}/{variant_name}",
-                seed=seed,
-                width=1024,
-                height=1536,
-            )
-            result = client.submit_and_wait(wf, poll_interval=cfg.gpu.poll_interval_sec, timeout=cfg.gpu.job_timeout_sec)
-            client.download_first_output(result, out_path, extensions=(".png", ".jpg", ".webp"))
-        else:
-            raise ValueError(f"Unsupported variant generation backend: {chosen_backend}")
+        staging_meta = {
+            "char_id": profile.char_id,
+            "variant": vslug,
+            "target_ref": f"{profile.char_id}@{vslug}",
+            "base_ref": base.ref,
+            "base_image": str(base.image_path),
+            "staged_image": str(out_path.resolve()),
+            "prompt_path": str(prompt_path.resolve()),
+            "outfit_en": outfit_desc_en.strip(),
+            "outfit_zh": outfit_zh.strip(),
+            "style_ref_frame": str(style_frame_path) if style_frame_path else "",
+            "style_notes_en": style_notes_en.strip(),
+            "backend": exec_res["backend"],
+            "status": "pending_host_agent" if exec_res["status"] == "pending_host_agent" else "staged_pending_qa",
+            "task_manifest_path": exec_res.get("task_manifest_path", ""),
+            "updated_at": utc_now_iso(),
+        }
+        write_json(meta_path, staging_meta)
+
+        if exec_res["status"] == "pending_host_agent":
+            return {
+                "dry_run": False,
+                "status": "pending_host_agent",
+                "backend": exec_res["backend"],
+                "target_ref": f"{profile.char_id}@{vslug}",
+                "staged_image": str(out_path.resolve()),
+                "task_manifest_path": exec_res["task_manifest_path"],
+                "meta_path": str(meta_path.resolve()),
+                "prompt_path": str(prompt_path.resolve()),
+                "next_step": (
+                    f"Generate the image via Host Agent native image tool -> save to {out_path.resolve()}, "
+                    f"visually inspect it against {base.image_path}, then run: "
+                    f"op-agent char approve-variant {profile.char_id}@{vslug}"
+                ),
+            }
+
+        if staged and not auto_approve:
+            return {
+                "dry_run": False,
+                "status": "staged_pending_qa",
+                "backend": exec_res["backend"],
+                "target_ref": f"{profile.char_id}@{vslug}",
+                "base_image": str(base.image_path),
+                "staged_image": str(out_path.resolve()),
+                "sha256": exec_res.get("sha256", ""),
+                "meta_path": str(meta_path.resolve()),
+                "prompt_path": str(prompt_path.resolve()),
+                "next_step": (
+                    f"Inspect {out_path.resolve()} against {base.image_path}. "
+                    f"Approve with `op-agent char approve-variant {profile.char_id}@{vslug}` "
+                    f"or reject with `op-agent char reject-variant {profile.char_id}@{vslug} --reason '...'`."
+                ),
+            }
 
         resolved = self.register_variant(
             profile.char_id,
-            variant_name,
+            vslug,
             out_path,
             outfit_en=outfit_desc_en,
             outfit_zh=outfit_zh,
             generation_prompt=prompt,
-            tags=[variant_name, f"generated_via_{chosen_backend}"],
+            tags=[vslug, f"generated_via_{exec_res['backend']}"],
+            style_ref_note=str(style_frame_path) if style_frame_path else style_notes_en,
         )
+        staging_meta["status"] = "approved"
+        write_json(meta_path, staging_meta)
         return {
             "dry_run": False,
-            "backend": chosen_backend,
+            "status": "approved",
+            "backend": exec_res["backend"],
             "character": resolved.to_summary_dict(),
-            "prompt_path": str(prompt_path),
+            "prompt_path": str(prompt_path.resolve()),
+        }
+
+    def generate_pack(
+        self,
+        cfg: RuntimeConfig,
+        variant_name: str,
+        outfit_desc_en: str,
+        *,
+        char_ids: list[str] | None = None,
+        outfit_zh: str = "",
+        per_char_outfits: dict[str, str] | None = None,
+        base_variant: str | None = None,
+        backend: str = "auto",
+        style_notes_en: str = "",
+        style_ref_frame: Path | None = None,
+        seed_base: int = 2609250100,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Batch-generate an entire anime costume pack into `_staging/<variant>/` with a QA review sheet."""
+        vslug = safe_slug(variant_name.lower(), "variant")
+        if not char_ids or [c.lower() for c in char_ids] == ["all"]:
+            targets = [p.char_id for p in self.list_characters()]
+        else:
+            targets = [self.get_profile(c).char_id for c in char_ids]
+
+        sdir = self.staging_dir(vslug)
+        sdir.mkdir(parents=True, exist_ok=True)
+        overrides = {k.lower(): v for k, v in (per_char_outfits or {}).items()}
+        results: list[dict[str, Any]] = []
+        completed_pairs: list[tuple[str, Path, Path]] = []
+
+        for idx, cid in enumerate(targets):
+            desc = overrides.get(cid, outfit_desc_en)
+            res = self.generate_variant(
+                cfg=cfg,
+                target_ref=f"{cid}@{vslug}",
+                outfit_desc_en=desc,
+                outfit_zh=outfit_zh,
+                base_variant=base_variant,
+                backend=backend,
+                style_notes_en=style_notes_en,
+                style_ref_frame=style_ref_frame,
+                seed=seed_base + idx,
+                staged=True,
+                auto_approve=False,
+                dry_run=dry_run,
+            )
+            results.append(res)
+            if not dry_run and res.get("status") == "staged_pending_qa":
+                staged_p = Path(res["staged_image"])
+                base_p = Path(res["base_image"])
+                if staged_p.is_file() and base_p.is_file():
+                    completed_pairs.append((cid, base_p, staged_p))
+
+        review_sheet_path: str | None = None
+        if completed_pairs:
+            sheet_file = sdir / "pack_review_sheet.png"
+            _build_pack_review_sheet(completed_pairs, sheet_file)
+            review_sheet_path = str(sheet_file.resolve())
+
+        manifest_path = write_json(
+            sdir / "pack_manifest.json",
+            {
+                "variant": vslug,
+                "count": len(results),
+                "staged_ready": sum(1 for r in results if r.get("status") == "staged_pending_qa"),
+                "pending_host_agent": sum(1 for r in results if r.get("status") == "pending_host_agent"),
+                "dry_run": dry_run,
+                "style_ref_frame": str(style_ref_frame) if style_ref_frame else None,
+                "review_sheet_path": review_sheet_path,
+                "updated_at": utc_now_iso(),
+                "items": results,
+            },
+        )
+        return {
+            "variant": vslug,
+            "count": len(results),
+            "staged_ready": sum(1 for r in results if r.get("status") == "staged_pending_qa"),
+            "pending_host_agent": sum(1 for r in results if r.get("status") == "pending_host_agent"),
+            "staging_dir": str(sdir.resolve()),
+            "pack_manifest_path": str(manifest_path.resolve()),
+            "review_sheet_path": review_sheet_path,
+            "items": results,
+        }
+
+    def approve_variant(
+        self,
+        target_ref: str,
+        *,
+        image_override: Path | None = None,
+        outfit_en: str | None = None,
+        outfit_zh: str | None = None,
+        normalize_portrait: bool = False,
+    ) -> dict[str, Any]:
+        """Promote a QA-approved staged variant into `library/characters/<char_id>/character.json`."""
+        char_id, variant_name = parse_char_ref(target_ref)
+        profile = self.get_profile(char_id)
+        vslug = safe_slug(variant_name)
+        sdir = self.staging_dir(vslug)
+        meta_path = sdir / f"{profile.char_id}.meta.json"
+        meta = read_json(meta_path) if meta_path.is_file() else {}
+
+        src_img = Path(image_override).expanduser().resolve() if image_override else Path(
+            meta.get("staged_image") or (sdir / f"{profile.char_id}.png")
+        )
+        if not src_img.is_file():
+            raise FileNotFoundError(
+                f"Staged variant image not found for {profile.char_id}@{vslug}: {src_img}. "
+                f"Generate or pass --image <path> first."
+            )
+
+        if normalize_portrait:
+            normalize_image_aspect_ratio(src_img, src_img, 1024, 1536)
+
+        final_outfit_en = (outfit_en or meta.get("outfit_en") or "").strip()
+        if not final_outfit_en:
+            raise ValueError(f"Missing outfit_en for {profile.char_id}@{vslug}; pass --outfit-desc or stage via generate-variant.")
+        final_outfit_zh = (outfit_zh if outfit_zh is not None else meta.get("outfit_zh", "")).strip()
+
+        prompt_text = ""
+        if meta.get("prompt_path") and Path(meta["prompt_path"]).is_file():
+            prompt_text = Path(meta["prompt_path"]).read_text(encoding="utf-8").strip()
+
+        backend_tag = f"generated_via_{meta['backend']}" if meta.get("backend") else "approved_manual"
+        resolved = self.register_variant(
+            profile.char_id,
+            vslug,
+            src_img,
+            outfit_en=final_outfit_en,
+            outfit_zh=final_outfit_zh,
+            generation_prompt=prompt_text,
+            tags=[vslug, backend_tag, "qa_approved"],
+            style_ref_note=meta.get("style_ref_frame") or meta.get("style_notes_en", ""),
+        )
+        if meta:
+            meta["status"] = "approved"
+            meta["approved_at"] = utc_now_iso()
+            meta["committed_image"] = str(resolved.image_path)
+            write_json(meta_path, meta)
+        return {
+            "status": "approved",
+            "character": resolved.to_summary_dict(),
+        }
+
+    def reject_variant(
+        self,
+        target_ref: str,
+        *,
+        reason: str = "",
+        delete_staged_image: bool = False,
+    ) -> dict[str, Any]:
+        """Reject a staged variant without touching `character.json`."""
+        char_id, variant_name = parse_char_ref(target_ref)
+        profile = self.get_profile(char_id)
+        vslug = safe_slug(variant_name)
+        sdir = self.staging_dir(vslug)
+        meta_path = sdir / f"{profile.char_id}.meta.json"
+        meta = read_json(meta_path) if meta_path.is_file() else {
+            "char_id": profile.char_id,
+            "variant": vslug,
+            "target_ref": f"{profile.char_id}@{vslug}",
+        }
+        staged_img = Path(meta.get("staged_image") or (sdir / f"{profile.char_id}.png"))
+        if delete_staged_image and staged_img.is_file():
+            staged_img.unlink(missing_ok=True)
+        meta["status"] = "rejected"
+        meta["reject_reason"] = reason.strip()
+        meta["rejected_at"] = utc_now_iso()
+        sdir.mkdir(parents=True, exist_ok=True)
+        write_json(meta_path, meta)
+        return {
+            "status": "rejected",
+            "target_ref": f"{profile.char_id}@{vslug}",
+            "reason": reason.strip(),
+            "meta_path": str(meta_path.resolve()),
         }
 
 
-def _generate_image_openai_edit(
-    *,
-    api_base: str,
-    api_key: str,
-    model: str,
-    reference_images: list[Path],
-    prompt: str,
+def _build_pack_review_sheet(
+    pairs: list[tuple[str, Path, Path]],
     output_path: Path,
-    size: str = "1024x1024",
-    timeout: int = 120,
+    *,
+    cell_w: int = 320,
+    cell_h: int = 480,
 ) -> Path:
-    """Call OpenAI-compatible `/images/edits` endpoint with one or more reference images."""
-    if not api_key:
-        raise RuntimeError("IMAGE_API_KEY / OPENAI_API_KEY is required for openai image-edit backend")
-    url = f"{api_base.rstrip('/')}/images/edits"
-    headers = {"Authorization": f"Bearer {api_key}"}
-    files = []
-    opened = []
-    try:
-        field_name = "image[]" if len(reference_images) > 1 else "image"
-        for img_path in reference_images:
-            fh = img_path.open("rb")
-            opened.append(fh)
-            files.append((field_name, (img_path.name, fh, "image/png")))
-        resp = requests.post(
-            url,
-            headers=headers,
-            files=files,
-            data={"model": model, "prompt": prompt, "size": size},
-            timeout=timeout,
-        )
-        resp.raise_for_status()
-        payload = resp.json()
-    finally:
-        for fh in opened:
-            fh.close()
+    """Create a side-by-side review contact sheet (Base Portrait | Staged New Variant) for pack QA."""
+    header_h = 34
+    cols = min(3, max(1, len(pairs)))
+    rows = (len(pairs) + cols - 1) // cols
+    pair_w = cell_w * 2 + 12
+    pair_h = cell_h + header_h + 12
+    canvas = Image.new("RGB", (cols * pair_w + 12, rows * pair_h + 12), (24, 24, 30))
+    draw = ImageDraw.Draw(canvas)
 
-    item = payload["data"][0]
+    for idx, (cid, base_p, staged_p) in enumerate(pairs):
+        r = idx // cols
+        c = idx % cols
+        x0 = 12 + c * pair_w
+        y0 = 12 + r * pair_h
+        draw.text((x0 + 6, y0 + 8), f"{cid}  [BASE | STAGED]", fill=(240, 240, 245))
+        with Image.open(base_p) as b_img:
+            bt = ImageOps.fit(b_img.convert("RGB"), (cell_w, cell_h), method=Image.Resampling.LANCZOS)
+            canvas.paste(bt, (x0, y0 + header_h))
+        with Image.open(staged_p) as s_img:
+            st = ImageOps.fit(s_img.convert("RGB"), (cell_w, cell_h), method=Image.Resampling.LANCZOS)
+            canvas.paste(st, (x0 + cell_w + 4, y0 + header_h))
+
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    if item.get("b64_json"):
-        output_path.write_bytes(base64.b64decode(item["b64_json"]))
-    elif item.get("url"):
-        dl = requests.get(item["url"], timeout=timeout)
-        dl.raise_for_status()
-        output_path.write_bytes(dl.content)
-    else:
-        raise RuntimeError(f"Unexpected image edit API response keys: {list(item.keys())}")
+    canvas.save(output_path, format="PNG")
     return output_path
 
 

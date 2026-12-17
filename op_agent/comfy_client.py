@@ -1,4 +1,4 @@
-"""Resilient headless ComfyUI API client supporting local/remote servers, auto-reconnect, and job adoption."""
+"""Resilient headless ComfyUI API client with stage-aware model residency, auto-reconnect, and job adoption."""
 
 from __future__ import annotations
 
@@ -19,13 +19,14 @@ logger = logging.getLogger("op_agent.comfy_client")
 
 
 class ComfyClient:
-    """HTTP API client for ComfyUI with exponential backoff reconnection and idempotent prompt adoption."""
+    """HTTP API client for ComfyUI with exponential backoff reconnection, stage residency, and job adoption."""
 
     def __init__(self, cfg: ComfyConfig):
         self.cfg = cfg
         self.base_url = cfg.server_url.rstrip("/")
         self.session = requests.Session()
         self._uploaded_cache: dict[str, str] = {}
+        self._active_stage: str | None = None
 
     def _request(self, method: str, path: str, **kwargs: Any) -> requests.Response:
         url = f"{self.base_url}{path}"
@@ -57,6 +58,10 @@ class ComfyClient:
     def health(self) -> dict[str, Any]:
         return self._request("GET", "/system_stats").json()
 
+    def get_object_info(self, node_class: str | None = None) -> dict[str, Any]:
+        path = f"/object_info/{node_class}" if node_class else "/object_info"
+        return self._request("GET", path, timeout=max(30, self.cfg.request_timeout_sec)).json()
+
     def get_queue(self) -> dict[str, Any]:
         return self._request("GET", "/queue").json()
 
@@ -70,8 +75,17 @@ class ComfyClient:
     def free_memory(self, unload_models: bool = True) -> None:
         try:
             self._request("POST", "/free", json={"unload_models": unload_models, "free_memory": True})
+            if unload_models:
+                self._active_stage = None
         except Exception as exc:
             logger.debug("ComfyUI /free failed (non-fatal): %s", exc)
+
+    def ensure_stage(self, stage_name: str) -> None:
+        """Keep weights resident across consecutive same-stage shots; unload only when switching model families."""
+        if self._active_stage is not None and self._active_stage != stage_name:
+            logger.info("Switching ComfyUI model stage %s -> %s; unloading previous models", self._active_stage, stage_name)
+            self.free_memory(unload_models=True)
+        self._active_stage = stage_name
 
     def cancel_job(self, prompt_id: str) -> None:
         q = self.get_queue()
@@ -90,7 +104,6 @@ class ComfyClient:
         if staged_name in self._uploaded_cache:
             return self._uploaded_cache[staged_name]
 
-        # Fast path: local ComfyUI input_dir configured
         if self.cfg.input_dir and self.cfg.input_dir.is_dir():
             dst = self.cfg.input_dir / subfolder / staged_name if subfolder else self.cfg.input_dir / staged_name
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -100,7 +113,6 @@ class ComfyClient:
             self._uploaded_cache[staged_name] = rel_name
             return rel_name
 
-        # Universal path: works over network for remote headless GPU servers too
         mime = "video/mp4" if src.suffix.lower() in (".mp4", ".mov", ".mkv", ".webm") else "image/png"
         with src.open("rb") as fh:
             files = {"image": (staged_name, fh, mime)}
@@ -127,17 +139,21 @@ class ComfyClient:
         self,
         workflow: dict[str, Any],
         *,
+        stage: str | None = None,
+        unload_after: bool | None = None,
         gpu_guard: GPUGuard | None = None,
         submission_record_path: Path | None = None,
         poll_interval: float = 5.0,
         timeout: int = 7200,
     ) -> dict[str, Any]:
-        """Idempotently submit (or adopt existing) ComfyUI workflow, wait with thermal guard and auto-reconnect."""
+        """Idempotently submit (or adopt existing) ComfyUI workflow with stage-aware residency & GPU utilization telemetry."""
+        if stage:
+            self.ensure_stage(stage)
+
         wf_hash = sha256_json(workflow)
         prompt_id: str | None = None
         started_epoch = time.time()
 
-        # Idempotent resume: adopt an already-submitted matching job if process died mid-wait
         if submission_record_path and submission_record_path.is_file():
             prev = read_json(submission_record_path)
             if prev.get("workflow_sha256") == wf_hash and prev.get("prompt_id"):
@@ -167,11 +183,16 @@ class ComfyClient:
                 )
 
         peak_vram = 0.0
+        util_samples: list[float] = []
+        should_unload = self.cfg.unload_between_shots if unload_after is None else unload_after
+
         while True:
             if gpu_guard is not None:
                 tel = gpu_guard.check_during_job(prompt_id, comfy_client=self)
                 if tel.vram_used_mb is not None:
                     peak_vram = max(peak_vram, tel.vram_used_mb)
+                if tel.gpu_utilization_pct is not None:
+                    util_samples.append(tel.gpu_utilization_pct)
 
             hist = self.get_history(prompt_id)
             if prompt_id in hist:
@@ -179,12 +200,17 @@ class ComfyClient:
                 status = entry.get("status", {})
                 if status.get("status_str") == "error" or not status.get("completed", True):
                     raise RuntimeError(f"ComfyUI execution failed for {prompt_id}: {status}")
-                self.free_memory(unload_models=True)
+                if should_unload:
+                    self.free_memory(unload_models=True)
+                avg_util = round(sum(util_samples) / len(util_samples), 1) if util_samples else None
+                peak_util = round(max(util_samples), 1) if util_samples else None
                 return {
                     "prompt_id": prompt_id,
                     "workflow_sha256": wf_hash,
                     "elapsed_seconds": round(time.time() - started_epoch, 2),
                     "peak_vram_mb": round(peak_vram, 1),
+                    "gpu_util_avg_pct": avg_util,
+                    "gpu_util_peak_pct": peak_util,
                     "history": entry,
                 }
 
@@ -225,14 +251,12 @@ class ComfyClient:
         ftype = matched.get("type", "output")
         dest_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Fast path: local output directory
         if self.cfg.output_dir and self.cfg.output_dir.is_dir() and ftype == "output":
             local_src = (self.cfg.output_dir / subfolder / filename) if subfolder else (self.cfg.output_dir / filename)
             if local_src.is_file():
                 shutil.copy2(local_src, dest_path)
                 return dest_path
 
-        # Network download via /view
         params = {"filename": filename, "type": ftype}
         if subfolder:
             params["subfolder"] = subfolder

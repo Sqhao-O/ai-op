@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from typing import Any
 
-SHOT_MODES = ("ref2va", "i2v_fallback", "passthrough", "static_card")
+SHOT_MODES = ("ref2va", "fl2va", "i2v_fallback", "passthrough", "static_card")
 SHOT_STATUSES = (
     "pending",
     "prompt_ready",
@@ -13,15 +13,23 @@ SHOT_STATUSES = (
     "qa_checking",
     "approved",
     "retry_ref2va",
+    "fallback_recommended",
     "fallback_i2v",
+    "fallback_fl2va",
     "needs_human",
 )
+TEXT_POLICIES = ("ncop_skip", "keep", "erase", "replace_overlay")
 IDENTITY_FAILURE_TYPES = {
     "identity_not_replaced",
     "identity_drift",
     "character_bleed",
     "severe_occlusion",
 }
+
+
+def _filter_dataclass_kwargs(cls: type, data: dict[str, Any]) -> dict[str, Any]:
+    allowed = {f.name for f in fields(cls)}
+    return {k: v for k, v in data.items() if k in allowed}
 
 
 @dataclass
@@ -33,6 +41,8 @@ class CharacterVariant:
     outfit_zh: str = ""
     generation_prompt: str = ""
     tags: list[str] = field(default_factory=list)
+    extra_ref_images: dict[str, str] = field(default_factory=dict)  # e.g. {"side": "variants/school_side.png"}
+    style_ref_note: str = ""
     created_at: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -40,7 +50,7 @@ class CharacterVariant:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "CharacterVariant":
-        return cls(**data)
+        return cls(**_filter_dataclass_kwargs(cls, data))
 
 
 @dataclass
@@ -98,7 +108,7 @@ class CastMappingEntry:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "CastMappingEntry":
-        return cls(**data)
+        return cls(**_filter_dataclass_kwargs(cls, data))
 
 
 @dataclass
@@ -108,13 +118,23 @@ class CreditReplacement:
     replacement_text: str = ""
     orientation: str = "auto"  # vertical_cw90 | vertical_upright | horizontal | auto
     position_hint: str = ""
+    mode: str = "overlay"  # overlay | erase | keep | in_video
+    start_frame: int | None = None
+    end_frame: int | None = None
+    x_ratio: float | None = None
+    y_ratio: float | None = None
+    font_size: int | None = None
+    color: str = "#FFFFFF"
+    stroke_color: str = "#111111"
+    stroke_width: int = 3
+    fade_frames: int = 4
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "CreditReplacement":
-        return cls(**data)
+        return cls(**_filter_dataclass_kwargs(cls, data))
 
 
 @dataclass
@@ -128,6 +148,7 @@ class QAResult:
     failure_type: str = "none"  # none | identity_not_replaced | identity_drift | character_bleed | severe_occlusion | text_error | anatomy_artifact | other
     feedback_en: str = ""
     suggested_fix_sentence_en: str = ""
+    recommended_fallback_mode: str = ""  # "" | fl2va | i2v_fallback | i2v_segments
     reviewer: str = "vlm"
     reviewed_at: str = ""
 
@@ -136,13 +157,13 @@ class QAResult:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "QAResult":
-        return cls(**data)
+        return cls(**_filter_dataclass_kwargs(cls, data))
 
 
 @dataclass
 class AttemptRecord:
     attempt_no: int
-    mode: str  # ref2va | i2v_fallback | passthrough | static_card
+    mode: str  # ref2va | fl2va | i2v_fallback | passthrough | static_card
     seed: int | None
     prompt_path: str = ""
     workflow_path: str = ""
@@ -151,6 +172,7 @@ class AttemptRecord:
     aligned_video_sha256: str = ""
     qa_grid_path: str = ""
     qa_result: dict[str, Any] | None = None
+    metrics: dict[str, Any] = field(default_factory=dict)  # ssim_mean, ssim_min, black_frame_ratio, gpu_util_avg_pct...
     extra: dict[str, Any] = field(default_factory=dict)
     created_at: str = ""
 
@@ -159,7 +181,7 @@ class AttemptRecord:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "AttemptRecord":
-        return cls(**data)
+        return cls(**_filter_dataclass_kwargs(cls, data))
 
 
 @dataclass
@@ -175,24 +197,31 @@ class ShotUnit:
     mode: str = "ref2va"
     status: str = "pending"
     cast: list[str] = field(default_factory=list)  # ordered list of char_id@variant (left-to-right / appearance order)
+    extra_refs: list[str] = field(default_factory=list)  # optional extra angle refs e.g. "deepseek@school:side" or image path
     source_characters: list[str] = field(default_factory=list)  # parallel original character names/descriptions
     description_en: str = ""
     camera_motion_en: str = ""
     credits: list[dict[str, Any]] = field(default_factory=list)
+    text_action: str = ""  # "" inherits project text_policy, or ncop_skip | keep | erase | replace_overlay | static_card
     internal_cuts: list[int] = field(default_factory=list)  # relative source frame offsets for merged units
     merged_from: list[str] = field(default_factory=list)
+    i2v_segments: list[dict[str, Any]] = field(default_factory=list)  # optional multi-segment I2V splits (generalizes 041_043)
+    fl2va_first_frame: str = ""
+    fl2va_last_frame: str = ""
     dissolve_tail: dict[str, Any] | None = None  # optional {"start_frame": int, "end_frame": int, "source_from": int}
     static_card_prompt: str = ""
     static_card_image: str = ""
     seed_base: int = 2609230101
     current_seed: int = 2609230101
     prompt_path: str = ""
+    prompt_source: str = ""  # host_agent | vlm | template | manual
     prompt_revisions: list[str] = field(default_factory=list)  # surgical single-sentence patches appended on retry
     raw_clip_path: str = ""
     contact_sheet_path: str = ""
     ref2va_failures: int = 0
     fallback_threshold: int = 2
     max_total_attempts: int = 4
+    fallback_recommendation: dict[str, Any] | None = None
     attempts: list[dict[str, Any]] = field(default_factory=list)
     approved_attempt: int | None = None
     approved_video: str = ""
@@ -204,4 +233,4 @@ class ShotUnit:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ShotUnit":
-        return cls(**data)
+        return cls(**_filter_dataclass_kwargs(cls, data))
