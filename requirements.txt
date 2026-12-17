@@ -1,0 +1,6 @@
+Pillow>=10.0.0
+PyYAML>=6.0.1
+requests>=2.31.0
+python-dotenv>=1.0.0
+# Optional Linux NVIDIA GPU telemetry (falls back cleanly to nvidia-smi if absent)
+nvidia-ml-py>=12.535.0

@@ -1,0 +1,269 @@
+{
+  "schema": 2,
+  "updated_at": "2026-12-18T01:08:12.647249+08:00",
+  "count": 18,
+  "characters": [
+    {
+      "char_id": "claude",
+      "display_name": "Claude",
+      "aliases": [
+        "claude",
+        "anthropic"
+      ],
+      "default_variant": "school",
+      "variants": [
+        "school"
+      ],
+      "core_appearance_en": "very long warm copper-orange hair with a loose forelock, a side orange flower ornament with a dark ribbon clip, warm amber eyes, and a gentle scholarly expression",
+      "core_appearance_zh": "铜橙色长发、橙色花朵配深色缎带发饰、琥珀色眼睛"
+    },
+    {
+      "char_id": "cohere",
+      "display_name": "Cohere",
+      "aliases": [
+        "cohere"
+      ],
+      "default_variant": "school",
+      "variants": [
+        "school"
+      ],
+      "core_appearance_en": "shoulder-length wavy forest-green hair with one cream streak at the temple, warm hazel eyes, a rounded peach-and-cream organic pebble hairclip, and a friendly dependable demeanor",
+      "core_appearance_zh": "及肩森林绿波浪发带奶油色挑染、榛色眼、桃米色鹅卵石发夹"
+    },
+    {
+      "char_id": "copilot",
+      "display_name": "Copilot",
+      "aliases": [
+        "copilot",
+        "microsoft"
+      ],
+      "default_variant": "school",
+      "variants": [
+        "school"
+      ],
+      "core_appearance_en": "medium-long turquoise-cyan hair tied in a high ponytail, blue-green eyes, a matching blue-green ribbon-loop hair clip, and a composed helpful expression",
+      "core_appearance_zh": "松石绿高马尾、蓝绿眼、蓝绿缎带发夹"
+    },
+    {
+      "char_id": "deepseek",
+      "display_name": "DeepSeek",
+      "aliases": [
+        "deepseek",
+        "深度求索",
+        "鲸鱼娘"
+      ],
+      "default_variant": "school",
+      "variants": [
+        "school"
+      ],
+      "core_appearance_en": "long wavy dark indigo-blue hair, a loop-shaped ahoge, a slim blue hairband with small fin-shaped blue clips, bright blue eyes, small whale-fin ears, and a dark-blue whale tail",
+      "core_appearance_zh": "深蓝长卷发、圈状呆毛、蓝色发箍、小鲸鳍耳、蓝眼、深蓝鲸尾"
+    },
+    {
+      "char_id": "doubao",
+      "display_name": "豆包",
+      "aliases": [
+        "doubao",
+        "豆包",
+        "bytedance"
+      ],
+      "default_variant": "school",
+      "variants": [
+        "school"
+      ],
+      "core_appearance_en": "warm chestnut-brown short bob with two small round side buns tied with light-blue ribbons, brown eyes, and a cheerful friendly smile",
+      "core_appearance_zh": "暖栗棕色短波波头加两个小丸子、棕眼、亲切微笑"
+    },
+    {
+      "char_id": "ernie",
+      "display_name": "文心（ERNIE）",
+      "aliases": [
+        "ernie",
+        "wenxin",
+        "文心",
+        "百度"
+      ],
+      "default_variant": "school",
+      "variants": [
+        "school"
+      ],
+      "core_appearance_en": "deep midnight-blue asymmetrical chin-length bob with one tiny braid, paired red and blue hair clips, bright cobalt-blue eyes, and an earnest studious expression",
+      "core_appearance_zh": "午夜蓝不对称短波波头加细辫、红蓝成对发夹、钴蓝眼"
+    },
+    {
+      "char_id": "gemini",
+      "display_name": "Gemini",
+      "aliases": [
+        "gemini",
+        "google",
+        "双子座"
+      ],
+      "default_variant": "school",
+      "variants": [
+        "school"
+      ],
+      "core_appearance_en": "long blue-violet hair fading to pink-lavender at the tips, curved ahoge, small side hair buns with a four-point star sparkle clip, purple cat ears with pink inner fur, distinct heterochromia with one pink-magenta eye and one amber-gold eye, and a fluffy purple cat tail",
+      "core_appearance_zh": "蓝紫渐变粉长发、小丸子头与星芒发夹、紫色猫耳、粉金异色瞳、紫色蓬松猫尾"
+    },
+    {
+      "char_id": "glm",
+      "display_name": "GLM",
+      "aliases": [
+        "glm",
+        "智谱",
+        "chatglm"
+      ],
+      "default_variant": "school",
+      "variants": [
+        "school"
+      ],
+      "core_appearance_en": "tidy shoulder-length deep emerald-green bob with two slim face-framing braids, green eyes, thin rectangular glasses, and an emerald triangular hairclip",
+      "core_appearance_zh": "深绿波波头加两条细辫、绿眼、方形眼镜、翠绿三角发夹"
+    },
+    {
+      "char_id": "gpt",
+      "display_name": "GPT",
+      "aliases": [
+        "gpt",
+        "chatgpt",
+        "openai"
+      ],
+      "default_variant": "school",
+      "variants": [
+        "school"
+      ],
+      "core_appearance_en": "luminous silver-white medium-length wavy hair reaching just below the shoulders with an asymmetric side-parted fringe, a small dark-emerald side hair clip, grey-green eyes, and a calm reliable demeanor",
+      "core_appearance_zh": "银白中长发、绿色侧发夹、灰绿眼、沉稳可靠气质"
+    },
+    {
+      "char_id": "grok",
+      "display_name": "Grok",
+      "aliases": [
+        "grok",
+        "xai"
+      ],
+      "default_variant": "school",
+      "variants": [
+        "school"
+      ],
+      "core_appearance_en": "long straight jet-black hair with one broad white front streak, a small white X hairpin, cool grey-silver eyes, and a mischievously confident expression",
+      "core_appearance_zh": "黑色长直发带一道宽白挑染、白色 X 发夹、灰银眼"
+    },
+    {
+      "char_id": "hunyuan",
+      "display_name": "混元",
+      "aliases": [
+        "hunyuan",
+        "混元",
+        "腾讯"
+      ],
+      "default_variant": "school",
+      "variants": [
+        "school"
+      ],
+      "core_appearance_en": "long silver-white hair in a thick loose side braid with soft teal ends, calm turquoise eyes, a small intersecting-ring teal-and-blue orbital hairclip, and a tall composed demeanor",
+      "core_appearance_zh": "银白长侧辫发尾渐青、松石绿眼、青蓝轨道环发夹"
+    },
+    {
+      "char_id": "kimi",
+      "display_name": "Kimi",
+      "aliases": [
+        "kimi",
+        "moonshot",
+        "月之暗面"
+      ],
+      "default_variant": "school",
+      "variants": [
+        "school"
+      ],
+      "core_appearance_en": "very long wavy silvery-white hair with subtle pale-blue and lavender tips, blue eyes, a compact navy hairbow, a slim crescent hairclip, and a small triangular prism accent",
+      "core_appearance_zh": "极长银薰衣草色长发、蓝眼、月牙与棱镜发饰"
+    },
+    {
+      "char_id": "llama",
+      "display_name": "Llama",
+      "aliases": [
+        "llama",
+        "meta"
+      ],
+      "default_variant": "school",
+      "variants": [
+        "school"
+      ],
+      "core_appearance_en": "fluffy honey-blonde shoulder-length curls, two soft cream llama ears emerging from the hair, hazel eyes, a small blue infinity hairclip, a calm dreamy smile, and a small fluffy cream tail",
+      "core_appearance_zh": "蓬松蜂蜜金及肩卷发、奶油色羊驼耳、榛色眼、蓝色无限发夹、奶油色小尾巴"
+    },
+    {
+      "char_id": "minimax",
+      "display_name": "MiniMax",
+      "aliases": [
+        "minimax",
+        "海螺"
+      ],
+      "default_variant": "school",
+      "variants": [
+        "school"
+      ],
+      "core_appearance_en": "short lively peach-orange wavy hair, a compact coral waveform hairclip, warm reddish-brown eyes, and an upbeat playful smile",
+      "core_appearance_zh": "桃橙色短卷发、珊瑚色波浪发夹、暖红棕眼"
+    },
+    {
+      "char_id": "mistral",
+      "display_name": "Mistral",
+      "aliases": [
+        "mistral"
+      ],
+      "default_variant": "school",
+      "variants": [
+        "school"
+      ],
+      "core_appearance_en": "short angular amber-orange bob with a dark brown underlayer and one red-orange forelock, amber eyes, a stepped pixel-style orange M hairpin, and a confident sporty demeanor",
+      "core_appearance_zh": "橙色棱角短波波头配深棕内层与红挑染、琥珀眼、像素 M 发夹"
+    },
+    {
+      "char_id": "perplexity",
+      "display_name": "Perplexity",
+      "aliases": [
+        "perplexity",
+        "pplx"
+      ],
+      "default_variant": "school",
+      "variants": [
+        "school"
+      ],
+      "core_appearance_en": "long deep teal hair tied in a low loose ponytail, turquoise-teal eyes, thin dark rectangular glasses, a geometric star-compass hairclip, and a calm analytical expression",
+      "core_appearance_zh": "深青色低马尾、青色眼、细框方形眼镜、指南针星形发夹"
+    },
+    {
+      "char_id": "qwen",
+      "display_name": "Qwen",
+      "aliases": [
+        "qwen",
+        "通义千问",
+        "千问"
+      ],
+      "default_variant": "school",
+      "variants": [
+        "school"
+      ],
+      "core_appearance_en": "long blue-violet hair with a thick side braid, a compact violet interlocking knot hairpin and small knot hair tie, violet eyes, and a gentle expression",
+      "core_appearance_zh": "蓝紫长发加粗侧编辫、紫色结形发夹、紫眼"
+    },
+    {
+      "char_id": "spark",
+      "display_name": "星火（Spark）",
+      "aliases": [
+        "spark",
+        "星火",
+        "讯飞",
+        "xfyun"
+      ],
+      "default_variant": "school",
+      "variants": [
+        "school"
+      ],
+      "core_appearance_en": "deep burgundy hair in a neat low side ponytail with short bangs, slim rimless glasses, blue eyes, a small blue flame hairclip, and a quiet analytical expression",
+      "core_appearance_zh": "酒红低侧马尾、无框眼镜、蓝眼、蓝色火焰发夹"
+    }
+  ]
+}

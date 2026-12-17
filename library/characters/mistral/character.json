@@ -1,0 +1,28 @@
+{
+  "char_id": "mistral",
+  "display_name": "Mistral",
+  "core_appearance_en": "short angular amber-orange bob with a dark brown underlayer and one red-orange forelock, amber eyes, a stepped pixel-style orange M hairpin, and a confident sporty demeanor",
+  "core_appearance_zh": "橙色棱角短波波头配深棕内层与红挑染、琥珀眼、像素 M 发夹",
+  "anatomy_constraints_en": "normal human ears; no animal ears, wings or tail",
+  "emblem_en": "stepped pixel orange M chest badge",
+  "aliases": [
+    "mistral"
+  ],
+  "default_variant": "school",
+  "variants": {
+    "school": {
+      "variant": "school",
+      "image": "variants/school.png",
+      "image_sha256": "448ab6bfc1d2bd32f0a0acf671dec46e0326c8959d491f68489cc435dfcaebc2",
+      "outfit_en": "white short-sleeved collared button-front school shirt with grey-blue sleeve turnbacks, grey-blue pleated school skirt with one thin white hem stripe, dark knee socks and brown school loafers, with three small warm orange, red and ochre stacked ribbon bows and a stepped pixel orange M badge on the chest pocket",
+      "outfit_zh": "白衬衫蓝灰百褶裙校服、暖橙红叠层蝴蝶结、像素 M 胸章",
+      "generation_prompt": "Use case: stylized-concept. Create ONE full-body front-view anime schoolgirl character reference on a plain warm-white background, portrait, single character, whole head and shoes visible. Reference clothing/style image is ONLY for the shared school uniform and clean cel-animation drawing style; do not copy that reference girl's orange face or hair. Same uniform: white short-sleeve buttoned blouse, gray-blue folded sleeve cuffs, three small stacked ribbon bows, gray-blue pleated skirt with a thin white stripe around the lower hem, dark knee socks, brown loafers. Modest natural 6.5-head anime proportions, clean broadcast-anime outlines, two-step cel shading, natural relaxed arms, no props, no large text, no watermark, no complex poster layout. A distinctive small chest badge and hair accessory can identify the AI brand; avoid relying on tiny printed text. Original Mistral girl: short angular amber-orange bob, dark brown underlayer and one red-orange forelock, amber eyes, confident athletic expression, simple pixel-like stepped orange M hairpin and pocket badge. Orange/red/ochre stacked bows. Slim sporty but feminine posture, normal human anatomy, no ears or tail. Make the dark underlayer and short geometric haircut clearly different from the reference's soft peach wavy hair.",
+      "tags": [
+        "school",
+        "summer_uniform",
+        "migrated_from_cast"
+      ],
+      "created_at": "2026-12-18T01:08:12.288585+08:00"
+    }
+  }
+}

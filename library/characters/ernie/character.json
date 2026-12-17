@@ -1,0 +1,31 @@
+{
+  "char_id": "ernie",
+  "display_name": "文心（ERNIE）",
+  "core_appearance_en": "deep midnight-blue asymmetrical chin-length bob with one tiny braid, paired red and blue hair clips, bright cobalt-blue eyes, and an earnest studious expression",
+  "core_appearance_zh": "午夜蓝不对称短波波头加细辫、红蓝成对发夹、钴蓝眼",
+  "anatomy_constraints_en": "normal human ears; no animal ears, wings or tail",
+  "emblem_en": "small blue five-dot paw-like embroidered badge",
+  "aliases": [
+    "ernie",
+    "wenxin",
+    "文心",
+    "百度"
+  ],
+  "default_variant": "school",
+  "variants": {
+    "school": {
+      "variant": "school",
+      "image": "variants/school.png",
+      "image_sha256": "24b6847bfa30b0b95b538464e6e7dca35dec31b5d828710f664061caf64c8031",
+      "outfit_en": "white short-sleeved collared button-front school shirt with grey-blue sleeve turnbacks, grey-blue pleated school skirt with one thin white hem stripe, dark knee socks and brown school loafers, with three small blue, red and white stacked ribbon bows and a small blue five-dot badge on the chest pocket",
+      "outfit_zh": "白衬衫蓝灰百褶裙校服、蓝红白叠层蝴蝶结、蓝色五点徽章",
+      "generation_prompt": "Create one original full-body front-view anime AI girl character reference for an AI school OP. Plain warm white background, only one character, full feet visible, relaxed standing pose, both hands empty. Match the supplied reference ONLY for clean television anime linework, restrained cel shading, natural youthful proportions, and identical school uniform: white short-sleeve collared button-front shirt with grey-blue sleeve turnbacks and small breast badge, three vertically stacked small ribbon bows, grey-blue pleated skirt with thin white stripe near hem, dark knee socks and brown loafers. No blazer, fantasy armor, maid outfit, floating UI, poster, lettering or reference panels. Original AI-themed fan design, coherent and animation-friendly. Human girl, no animal anatomy. ERNIE / Wenxin-inspired school girl. Deep midnight-blue asymmetrical chin-length bob, one tiny braid and red-blue paired hairclips, bright cobalt eyes, blue-red-white stacked bows, small blue paw-like five-dot embroidered badge. Studious and earnest petite student-council vice-president temperament.",
+      "tags": [
+        "school",
+        "summer_uniform",
+        "migrated_from_cast"
+      ],
+      "created_at": "2026-12-18T01:08:12.515394+08:00"
+    }
+  }
+}

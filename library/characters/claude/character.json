@@ -1,0 +1,29 @@
+{
+  "char_id": "claude",
+  "display_name": "Claude",
+  "core_appearance_en": "very long warm copper-orange hair with a loose forelock, a side orange flower ornament with a dark ribbon clip, warm amber eyes, and a gentle scholarly expression",
+  "core_appearance_zh": "铜橙色长发、橙色花朵配深色缎带发饰、琥珀色眼睛",
+  "anatomy_constraints_en": "normal human ears; no animal ears, wings or tail",
+  "emblem_en": "flat orange radiating asterisk emblem",
+  "aliases": [
+    "claude",
+    "anthropic"
+  ],
+  "default_variant": "school",
+  "variants": {
+    "school": {
+      "variant": "school",
+      "image": "variants/school.png",
+      "image_sha256": "8131393aa8831dedf6f6c8e86831545c4706bcbe1c049dd894e6789f161af40a",
+      "outfit_en": "white short-sleeved collared button-front school shirt with grey-blue sleeve turnbacks, grey-blue pleated school skirt with one thin white hem stripe, dark knee socks and brown school loafers, with three small orange-rust stacked ribbon bows and a flat orange radiating asterisk pin badge on the chest pocket",
+      "outfit_zh": "白衬衫蓝灰百褶裙校服、橙红叠层蝴蝶结、橙色星芒胸章",
+      "generation_prompt": "Use case: identity-preserve / stylized-concept. Create ONE polished full-body front-view campus redesign concept, portrait format, plain warm-white background, one character only, entire hair/accessories/feet/tail within frame. This is a fan-made character outfit study for an anime opening, not an official brand image.\nReference 1 is the specific community AI-girl identity: preserve her recognizable face, eye color, hair color/style, distinctive nonhuman anatomy, and identity symbols. Final reference is the original Makeine anime school-uniform/cel-animation reference: borrow CLOTHING CONSTRUCTION AND DRAWING STYLE ONLY, never replace the AI girl's face or hair with those schoolgirls.\nAll characters belong to the SAME school. Match the original summer uniform closely: loose white short-sleeve button-front shirt with a small pointed collar and grey-blue sleeve turnbacks, grey-blue pleated school skirt with the characteristic thin white stripe running around its lower hem, a vertical stack of small ribbon bows along the upper shirt placket, dark socks and brown school loafers. Use the original uniform's practical school silhouette, with a natural youthful anime body proportion around 6.5 heads, NOT chibi, not an adult fashion model. No blazer, no sailor collar, no fantasy gown, no apron, no maid frills. Preserve original AI character identity rather than the source anime character's identity.\nClean broadcast-anime linework, controlled two-step cel shadows, modest natural expression and relaxed standing pose, crisp silhouette, slight hair volume but no painterly lighting. Keep each recognizable corporate emblem as a clear small embroidered badge or ribbon fastener with the SAME geometric design as the provided reference; simplify surrounding ornament, not the emblem. Avoid tiny clutter and photorealistic materials. Brand colors are localized accents, not a recolored school uniform. No poster slogans, no new character names, no extra people, no watermark. A small clean brand-name heading is optional; prioritize the character.\n\nCharacter: Claude girl. Preserve long warm copper-orange hair, the loose forelock, warm amber eyes, side orange flower ornament and dark ribbon, gently cheerful scholarly expression. Translate the elaborate white/black/orange dress into the shared summer school uniform. Orange and rust colored small stacked bows; recognizable Claude orange radiating asterisk emblem as a flat small pin at the top bow or shirt pocket, and reduce the existing orange flower hair ornament to an everyday school hairclip while keeping it clearly recognizable. No fantasy belts/chains, cape, ornate gown or gold embroidery. No book in hands for this neutral base model sheet; identity comes from the face, orange hair, hairclip and emblem.\n\nAdditional reference roles: Image 2 is the USER-APPROVED DeepSeek school redesign. Use it as the consistency anchor for school shirt construction, grey-blue skirt palette and white hem stripe, practical shoes, clean full-body front-view composition, normal youthful anime proportions and animation rendering. Borrow ONLY clothing construction and rendering, never DeepSeek's face, blue hair, fins, loop ahoge or whale tail. Image 1 remains the sole Claude character identity authority: copper-orange long hair, amber eyes, original forelock, side flower with dark bow. Image 3 remains the original anime clothing/style reference. Three compact orange/rust bows and a clear flat orange radiating Claude asterisk badge. Human anatomy, no animal ears, wings or tail. Both hands empty and naturally relaxed.",
+      "tags": [
+        "school",
+        "summer_uniform",
+        "migrated_from_cast"
+      ],
+      "created_at": "2026-12-18T01:08:12.032008+08:00"
+    }
+  }
+}

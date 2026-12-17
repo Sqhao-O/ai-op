@@ -1,0 +1,29 @@
+{
+  "char_id": "copilot",
+  "display_name": "Copilot",
+  "core_appearance_en": "medium-long turquoise-cyan hair tied in a high ponytail, blue-green eyes, a matching blue-green ribbon-loop hair clip, and a composed helpful expression",
+  "core_appearance_zh": "松石绿高马尾、蓝绿眼、蓝绿缎带发夹",
+  "anatomy_constraints_en": "normal human ears; no tail or futuristic headset",
+  "emblem_en": "small multicolor intertwined ribbon-loop badge",
+  "aliases": [
+    "copilot",
+    "microsoft"
+  ],
+  "default_variant": "school",
+  "variants": {
+    "school": {
+      "variant": "school",
+      "image": "variants/school.png",
+      "image_sha256": "da26d83b68e2efc8f9153661dbc354e167f76b710501b4b73193c7141e483ab9",
+      "outfit_en": "white short-sleeved collared button-front school shirt with grey-blue sleeve turnbacks, grey-blue pleated school skirt with one thin white hem stripe, dark knee socks and brown school loafers, with three small blue, green and soft-coral stacked ribbon bows and a small multicolor ribbon-loop chest pocket badge",
+      "outfit_zh": "白衬衫蓝灰百褶裙校服、蓝绿珊瑚色叠层蝴蝶结、缎带环胸章",
+      "generation_prompt": "Use case: stylized-concept. Create one full-body front-view anime schoolgirl reference on a plain warm-white background, portrait, single character, full hair and shoes in frame. Supplied reference defines ONLY shared school uniform construction and clean cel-animation drawing style, NOT the orange-haired girl's identity. Same uniform: white short-sleeve buttoned blouse, gray-blue folded sleeve cuffs, three compact stacked bows, gray-blue pleated skirt with a thin white stripe along lower hem, dark knee socks, brown loafers. Modest natural anime proportions about 6.5 heads, clean outlines, simple cel shadows, relaxed arms, no held props, no large text or watermark. Original Copilot girl: medium-long turquoise/cyan hair tied in a high practical ponytail, blue-green eyes, composed helpful expression. Blue/green/soft-coral stacked bows, a small intertwined multicolor ribbon-loop chest emblem and matching blue-green hair clip. Human ears, no tail, no futuristic headset. Clearly readable turquoise ponytail silhouette, natural young anime student proportions.",
+      "tags": [
+        "school",
+        "summer_uniform",
+        "migrated_from_cast"
+      ],
+      "created_at": "2026-12-18T01:08:12.455465+08:00"
+    }
+  }
+}

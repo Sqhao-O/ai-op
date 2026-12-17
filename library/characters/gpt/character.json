@@ -1,0 +1,30 @@
+{
+  "char_id": "gpt",
+  "display_name": "GPT",
+  "core_appearance_en": "luminous silver-white medium-length wavy hair reaching just below the shoulders with an asymmetric side-parted fringe, a small dark-emerald side hair clip, grey-green eyes, and a calm reliable demeanor",
+  "core_appearance_zh": "银白中长发、绿色侧发夹、灰绿眼、沉稳可靠气质",
+  "anatomy_constraints_en": "normal human ears; no dragon horns, wings, tail, scales, or animal ears",
+  "emblem_en": "small green OpenAI six-loop knot badge",
+  "aliases": [
+    "gpt",
+    "chatgpt",
+    "openai"
+  ],
+  "default_variant": "school",
+  "variants": {
+    "school": {
+      "variant": "school",
+      "image": "variants/school.png",
+      "image_sha256": "e5564ea2b3bcaa0c29be7f934dd2d09423c7aaa067258816121e121006a028ad",
+      "outfit_en": "white short-sleeved collared button-front school shirt with grey-blue sleeve turnbacks, grey-blue pleated school skirt with one thin white hem stripe, dark knee socks and brown school loafers, with three small vertically stacked forest-green, jade-green and pale-mint ribbon bows and a small green six-loop knot chest pocket badge",
+      "outfit_zh": "白衬衫蓝灰百褶裙校服、绿色叠层蝴蝶结、绿色六环胸章",
+      "generation_prompt": "Use case: stylized-concept\nAsset type: production character-design reference for a Japanese school anime opening, one full-body front character on a clean white background.\n\nCreate an ORIGINAL human schoolgirl personification of GPT, designed to take the protagonist / reliable student-council role in our school anime cast. The user explicitly chose: SILVER-WHITE MEDIUM-LENGTH HAIR, calm reliable student-council temperament. This is a new original design, replacing a fantasy dragon concept.\n\nInput image 1 is ONLY our already approved school-uniform and drawing-style reference (the blue-haired DeepSeek girl). Match its clear TV-anime linework, cel shading, normal anime proportions, level of detail, full-body framing and uniform construction. Do NOT borrow her blue hair, facial identity, whale motif, fin ornaments, loop ahoge, tail, or blue palette.\n\nGPT's original identity: luminous natural silver-white hair reaching a little below the shoulders, smooth with a gently asymmetric side-parted fringe, one side neatly tucked behind a normal human ear; subtle cool-gray shadowing, no rainbow streaks. Gray-green / jade-green eyes, composed attentive gaze, a small warm confident smile. She feels capable, thoughtful and approachable, with quiet student-council poise; not arrogant, not icy or villainous. A small simple dark-emerald barrette keeps her side fringe tidy. Keep her recognizable from a distant anime shot through the silver hair silhouette and restrained green accents.\n\nClothes: same school uniform structure as the reference: white short-sleeve button shirt, small pointed collar, gray-blue folded sleeve cuffs, THREE small vertically stacked front bows in deep forest green, jade green, and pale mint; gray-blue pleated skirt with a single thin white stripe near the lower hem; dark navy knee socks; brown loafers. Shirt worn neatly tucked in. One small neat green OpenAI six-loop knot emblem on the chest pocket, readable as a discreet embroidered badge rather than huge lettering. No additional words or labels. No blazer, sailor collar, maid costume, fantasy dress, armband, crown or jewelry clutter.\n\nPose and composition: exactly one girl, entire body including both shoes fully visible, centered vertical portrait around 2:3, head comfortably clear of the top edge. Mostly frontal with a very slight natural three-quarter turn, upright relaxed shoulders, arms resting naturally beside her, calm confident posture; hands correctly drawn. Clean white background with only a very faint floor contact shadow. A practical neutral design reference, not an action scene and not multiple views.\n\nStyle: compatible with the supplied school anime design, clean expressive 2D animation outlines and simple controlled cel-shadow shapes, warm human skin, natural normal anime proportions. Enough simplicity for reliable frame-to-frame animation, not glossy 3D, hyper-detailed game splash art or photorealism.\n\nEssential constraints: fully human silhouette and normal human ears. NO dragon horns, wings, tail, scales, pointed ears, animal ears, halo, fins, mechanical body or floating interface. No extra person, no scenery, no props, no watermark, no character-name captions. Preserve the user's silver-white medium-length hair and calm reliable student-council direction.",
+      "tags": [
+        "school",
+        "summer_uniform",
+        "migrated_from_cast"
+      ],
+      "created_at": "2026-12-18T01:08:11.906150+08:00"
+    }
+  }
+}

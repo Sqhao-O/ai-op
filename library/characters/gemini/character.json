@@ -1,0 +1,30 @@
+{
+  "char_id": "gemini",
+  "display_name": "Gemini",
+  "core_appearance_en": "long blue-violet hair fading to pink-lavender at the tips, curved ahoge, small side hair buns with a four-point star sparkle clip, purple cat ears with pink inner fur, distinct heterochromia with one pink-magenta eye and one amber-gold eye, and a fluffy purple cat tail",
+  "core_appearance_zh": "蓝紫渐变粉长发、小丸子头与星芒发夹、紫色猫耳、粉金异色瞳、紫色蓬松猫尾",
+  "anatomy_constraints_en": "purple cat ears and long fluffy blue-purple cat tail",
+  "emblem_en": "small multicolor G badge and four-point star fastener",
+  "aliases": [
+    "gemini",
+    "google",
+    "双子座"
+  ],
+  "default_variant": "school",
+  "variants": {
+    "school": {
+      "variant": "school",
+      "image": "variants/school.png",
+      "image_sha256": "b9fb073a60815ad1d2c952e003d7818696178f58c7737a0f9184b7596906786e",
+      "outfit_en": "white short-sleeved collared button-front school shirt with grey-blue sleeve turnbacks, grey-blue pleated school skirt with one thin white hem stripe, dark knee socks and brown school loafers, with four small stacked red, yellow, green and blue ribbon bows with a four-point sparkle fastener and a small multicolor G chest pocket badge",
+      "outfit_zh": "白衬衫蓝灰百褶裙校服、红黄绿蓝四色蝴蝶结、彩色 G 胸章",
+      "generation_prompt": "Use case: identity-preserve / stylized-concept. Create ONE polished full-body front-view campus redesign concept, portrait format, plain warm-white background, one character only, entire hair/accessories/feet/tail within frame. This is a fan-made character outfit study for an anime opening, not an official brand image.\nReference 1 is the specific community AI-girl identity: preserve her recognizable face, eye color, hair color/style, distinctive nonhuman anatomy, and identity symbols. Final reference is the original Makeine anime school-uniform/cel-animation reference: borrow CLOTHING CONSTRUCTION AND DRAWING STYLE ONLY, never replace the AI girl's face or hair with those schoolgirls.\nAll characters belong to the SAME school. Match the original summer uniform closely: loose white short-sleeve button-front shirt with a small pointed collar and grey-blue sleeve turnbacks, grey-blue pleated school skirt with the characteristic thin white stripe running around its lower hem, a vertical stack of small ribbon bows along the upper shirt placket, dark socks and brown school loafers. Use the original uniform's practical school silhouette, with a natural youthful anime body proportion around 6.5 heads, NOT chibi, not an adult fashion model. No blazer, no sailor collar, no fantasy gown, no apron, no maid frills. Preserve original AI character identity rather than the source anime character's identity.\nClean broadcast-anime linework, controlled two-step cel shadows, modest natural expression and relaxed standing pose, crisp silhouette, slight hair volume but no painterly lighting. Keep each recognizable corporate emblem as a clear small embroidered badge or ribbon fastener with the SAME geometric design as the provided reference; simplify surrounding ornament, not the emblem. Avoid tiny clutter and photorealistic materials. Brand colors are localized accents, not a recolored school uniform. No poster slogans, no new character names, no extra people, no watermark. A small clean brand-name heading is optional; prioritize the character.\n\nCharacter: Gemini girl. Preserve the provided community design's long blue-violet hair with pink/lavender tips, curved ahoge, small side hair buns, actual cat ears with pink inner fur, fluffy long blue-purple cat tail, and distinct heterochromia: viewer-left eye pink/magenta and viewer-right eye amber/gold. Preserve the recognizable four-point Gemini sparkle hair accessory, simplified to one practical everyday clip. Replace the fantasy crop top, hanging sleeve robe and layered skirt with the shared original-anime-style summer uniform, buttoned white shirt and grey-blue pleated skirt with white hem stripe. USER REQUESTED ADDITION: add a vivid but localized Google blue-red-yellow-green gradient across the four small stacked front ribbon bows, plus a small recognizable multicolor Google G badge on the shirt pocket, and a Gemini four-point sparkle as the top-bow fastener. Keep the original blue-purple hair family; do not replace her full hair with a rainbow. No floating stars, no exposed waist, no dangling fantasy chains or thigh strap; normal school socks and brown loafers. One natural playful standing full-body pose, all cat ears and the tail visible, no props. Keep her own identity rather than copying Komari's red hair or face.\n\nAdditional reference roles: Image 2 is the USER-APPROVED DeepSeek school redesign. Use it as the consistency anchor for school shirt construction, grey-blue skirt palette and white hem stripe, practical shoes, clean full-body front-view composition, normal youthful anime proportions and animation rendering. Borrow ONLY clothing construction and rendering, never DeepSeek's face, blue eyes, fins, loop ahoge or whale tail. Image 1 remains the sole Gemini character identity authority, especially viewer-left magenta eye and viewer-right golden eye, blue-violet/pink-tipped hair, real cat ears, side hair buns, sparkle hairclip and long fluffy cat tail. Image 3 remains the original anime clothing/style reference. Four small stacked bows form a clear localized Google blue, red, yellow, green sequence with subtle color transitions, plus a multicolor G chest badge. Complete the entire character from cat ears to both shoes against clean warm white.",
+      "tags": [
+        "school",
+        "summer_uniform",
+        "migrated_from_cast"
+      ],
+      "created_at": "2026-12-18T01:08:11.980263+08:00"
+    }
+  }
+}

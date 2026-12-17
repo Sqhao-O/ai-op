@@ -1,0 +1,28 @@
+{
+  "char_id": "cohere",
+  "display_name": "Cohere",
+  "core_appearance_en": "shoulder-length wavy forest-green hair with one cream streak at the temple, warm hazel eyes, a rounded peach-and-cream organic pebble hairclip, and a friendly dependable demeanor",
+  "core_appearance_zh": "及肩森林绿波浪发带奶油色挑染、榛色眼、桃米色鹅卵石发夹",
+  "anatomy_constraints_en": "normal human ears; no animal ears, wings or tail",
+  "emblem_en": "small three-pebble embroidered chest badge",
+  "aliases": [
+    "cohere"
+  ],
+  "default_variant": "school",
+  "variants": {
+    "school": {
+      "variant": "school",
+      "image": "variants/school.png",
+      "image_sha256": "1290cd9f1d324322b11eb8c3a0106dff175cd70080ecb49c14ecaa3247b542da",
+      "outfit_en": "white short-sleeved collared button-front school shirt with grey-blue sleeve turnbacks, grey-blue pleated school skirt with one thin white hem stripe, dark knee socks and brown school loafers, with three small peach, forest-green and cream stacked ribbon bows and a small three-pebble embroidered chest pocket badge",
+      "outfit_zh": "白衬衫蓝灰百褶裙校服、桃绿米色叠层蝴蝶结、三色鹅卵石胸章",
+      "generation_prompt": "Create one original full-body front-view anime AI girl character reference for an AI school OP. Plain warm white background, only one character, full feet visible, relaxed standing pose, both hands empty. Match the supplied reference ONLY for clean television anime linework, restrained cel shading, natural youthful proportions, and identical school uniform: white short-sleeve collared button-front shirt with grey-blue sleeve turnbacks and small breast badge, three vertically stacked small ribbon bows, grey-blue pleated skirt with thin white stripe near hem, dark knee socks and brown loafers. No blazer, fantasy armor, maid outfit, floating UI, poster, lettering or reference panels. Original AI-themed fan design, coherent and animation-friendly. Human girl, no animal anatomy. Cohere-inspired school girl. Shoulder-length wavy forest-green hair with a cream streak at one temple, warm hazel eyes, rounded peach/cream organic pebble-shaped hairclip, peach-forest-green-cream stacked bows, small three rounded organic colored pebble emblem embroidered on pocket. Friendly dependable outdoorsy friend, medium tall.",
+      "tags": [
+        "school",
+        "summer_uniform",
+        "migrated_from_cast"
+      ],
+      "created_at": "2026-12-18T01:08:12.592651+08:00"
+    }
+  }
+}

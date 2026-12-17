@@ -1,0 +1,47 @@
+# Example declarative project specification for `op-agent init --config project.example.yaml`
+title: "AI Girls Anime OP Example"
+source_video: "/data/anime_ops/example_ncop_1080p.mp4"
+
+# Original anime character -> reusable `char_id@variant` AI girl mapping
+cast_mappings:
+  - source_name: "Blue-haired Heroine"
+    source_appearance_en: "girl with bright blue shoulder-length hair and red hair ribbon in school uniform"
+    target_ref: "deepseek@school"
+    # Optional reference frames of the original character to boost VLM auto-cast accuracy:
+    source_ref_images: []
+
+  - source_name: "Athletic Tanned Girl"
+    source_appearance_en: "tanned energetic girl with short dark-brown hair"
+    target_ref: "gemini@school"
+
+  - source_name: "Shy Red-haired Girl"
+    source_appearance_en: "petite shy girl with chin-length reddish-brown hair and side bangs"
+    target_ref: "claude@school"
+
+  - source_name: "Male Protagonist"
+    source_appearance_en: "plain black-haired high school boy in school shirt"
+    target_ref: "gpt@school"
+
+# Optional global style directive embedded into compiled H3 Ref2VA detailed_description openings
+anime_style_en: >-
+  The target video keeps the 2D-animated television anime style of <Video 1>,
+  with flat cel shading, two-tone shadows and clean dark linework.
+
+slice:
+  scene_threshold: 0.24
+  min_shot_frames: 5
+
+render:
+  width: 1024
+  height: 576
+  steps: 20
+  sampler_name: "res_multistep"
+  scheduler: "simple"
+  seed_base: 2609230000
+
+qa:
+  # Consecutive Ref2VA identity failures before auto-downgrading to I2V first-frame redraw
+  fallback_threshold: 2
+  # Total attempts (across Ref2VA + I2V fallback) before flagging shot as needs_human
+  max_total_attempts: 4
+  min_pass_score: 7.0

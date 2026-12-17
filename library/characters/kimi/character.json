@@ -1,0 +1,30 @@
+{
+  "char_id": "kimi",
+  "display_name": "Kimi",
+  "core_appearance_en": "very long wavy silvery-white hair with subtle pale-blue and lavender tips, blue eyes, a compact navy hairbow, a slim crescent hairclip, and a small triangular prism accent",
+  "core_appearance_zh": "极长银薰衣草色长发、蓝眼、月牙与棱镜发饰",
+  "anatomy_constraints_en": "normal human ears; no animal ears, wings or tail",
+  "emblem_en": "small K emblem pin",
+  "aliases": [
+    "kimi",
+    "moonshot",
+    "月之暗面"
+  ],
+  "default_variant": "school",
+  "variants": {
+    "school": {
+      "variant": "school",
+      "image": "variants/school.png",
+      "image_sha256": "e115fab4f5bd5d2ba01c9b3905aacacee624447c26ae919a5bc8e42cd8ea6f8d",
+      "outfit_en": "white short-sleeved collared button-front school shirt with grey-blue sleeve turnbacks, grey-blue pleated school skirt with one thin white hem stripe, dark knee socks and brown school loafers, with three small navy and pale-blue stacked ribbon bows and a clean K emblem badge on the chest pocket",
+      "outfit_zh": "白衬衫蓝灰百褶裙校服、藏青浅蓝叠层蝴蝶结、K 字胸章",
+      "generation_prompt": "Use case: identity-preserve / stylized-concept. Create ONE polished full-body front-view campus redesign concept, portrait format, plain warm-white background, one character only, entire hair/accessories/feet/tail within frame. This is a fan-made character outfit study for an anime opening, not an official brand image.\nReference 1 is the specific community AI-girl identity: preserve her recognizable face, eye color, hair color/style, distinctive nonhuman anatomy, and identity symbols. Final reference is the original Makeine anime school-uniform/cel-animation reference: borrow CLOTHING CONSTRUCTION AND DRAWING STYLE ONLY, never replace the AI girl's face or hair with those schoolgirls.\nAll characters belong to the SAME school. Match the original summer uniform closely: loose white short-sleeve button-front shirt with a small pointed collar and grey-blue sleeve turnbacks, grey-blue pleated school skirt with the characteristic thin white stripe running around its lower hem, a vertical stack of small ribbon bows along the upper shirt placket, dark socks and brown school loafers. Use the original uniform's practical school silhouette, with a natural youthful anime body proportion around 6.5 heads, NOT chibi, not an adult fashion model. No blazer, no sailor collar, no fantasy gown, no apron, no maid frills. Preserve original AI character identity rather than the source anime character's identity.\nClean broadcast-anime linework, controlled two-step cel shadows, modest natural expression and relaxed standing pose, crisp silhouette, slight hair volume but no painterly lighting. Keep each recognizable corporate emblem as a clear small embroidered badge or ribbon fastener with the SAME geometric design as the provided reference; simplify surrounding ornament, not the emblem. Avoid tiny clutter and photorealistic materials. Brand colors are localized accents, not a recolored school uniform. No poster slogans, no new character names, no extra people, no watermark. A small clean brand-name heading is optional; prioritize the character.\n\nCharacter: Kimi girl. Preserve silvery white hair with the subtle pale-blue/lavender ends, blue eyes, long wavy hair, dark bow, and the distinctive triangular prism accessory with a very small rainbow beam/ribbon. Remove the maid headdress and elaborate navy astronomical gown; translate the original star/moon and K identity into a normal small navy hairbow, slim crescent hairclip and clear K logo pin on the shirt. Navy and pale-blue small stacked ribbon bows. Keep ONE small prism/rainbow accent by the hairclip, compact enough for school; no floating UI, no long rainbow cape. Standard grey-blue uniform skirt and shirt. Calm curious expression.\n\nAdditional reference roles: Image 2 is the USER-APPROVED DeepSeek school redesign. Use it as the consistency anchor for school shirt construction, grey-blue skirt palette and white hem stripe, practical shoes, clean full-body front-view composition, normal youthful anime proportions and animation rendering. Borrow ONLY clothing construction and rendering, never DeepSeek's face, blue hair, fins, loop ahoge or whale tail. Image 1 remains the sole Kimi character identity authority: silvery white hair with very pale blue/lavender tips, blue eyes, long waves, compact navy bow with a small prism/rainbow and crescent. Image 3 remains the original anime clothing/style reference. Three small navy-to-light-blue stacked bows and a clear K emblem on the chest. Human anatomy, no animal ears, wings or tail. Remove the maid lace headband and long hanging musical accessories entirely. Both hands empty in a relaxed pose.",
+      "tags": [
+        "school",
+        "summer_uniform",
+        "migrated_from_cast"
+      ],
+      "created_at": "2026-12-18T01:08:12.135792+08:00"
+    }
+  }
+}
