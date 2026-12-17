@@ -787,7 +787,7 @@ def export_upscale_master(
         ]
     )
     if has_ext_audio or src_info.has_audio:
-        cmd.extend(["-c:a", "copy", "-shortest"])
+        cmd.extend(["-c:a", "copy"])
     else:
         cmd.append("-an")
     if ext == ".mp4":

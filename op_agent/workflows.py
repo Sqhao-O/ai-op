@@ -148,7 +148,7 @@ def build_h3_i2v_workflow(
     validate_h3_grid(length)
 
     wf = _load_template(cfg, "h3_i2v_first_frame.json")
-    wf["6"]["inputs"]["unet_name"] = cfg.comfy.h3_unet
+    wf["6"]["inputs"]["unet_name"] = cfg.comfy.h3_fl2va_unet or cfg.comfy.h3_unet
     wf["13"]["inputs"]["clip_name"] = cfg.comfy.h3_clip
     wf["11"]["inputs"]["vae_name"] = cfg.comfy.h3_video_vae
     wf["24"]["inputs"]["vae_name"] = cfg.comfy.h3_audio_vae
@@ -191,7 +191,7 @@ def build_h3_fl2va_workflow(
     validate_h3_grid(length)
 
     wf = _load_template(cfg, "h3_fl2va_first_last.json")
-    wf["6"]["inputs"]["unet_name"] = cfg.comfy.h3_unet
+    wf["6"]["inputs"]["unet_name"] = cfg.comfy.h3_fl2va_unet or cfg.comfy.h3_unet
     wf["13"]["inputs"]["clip_name"] = cfg.comfy.h3_clip
     wf["11"]["inputs"]["vae_name"] = cfg.comfy.h3_video_vae
     wf["24"]["inputs"]["vae_name"] = cfg.comfy.h3_audio_vae

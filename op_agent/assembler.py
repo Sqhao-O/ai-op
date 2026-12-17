@@ -168,6 +168,8 @@ def _concat_segments_and_mux(
     audio_hash = ""
     if audio_master and audio_master.is_file():
         expected_audio_hash = audio_stream_sha256(cfg, audio_master)
+        # Do NOT pass -shortest: on FFmpeg 6.x, AAC frame granularity (21.3ms) vs video frame duration (41.7ms)
+        # can cause -shortest to drop the final video frame or truncate the last audio packet.
         run_cmd(
             [
                 cfg.ffmpeg_bin,
@@ -186,7 +188,6 @@ def _concat_segments_and_mux(
                 "copy",
                 "-c:a",
                 "copy",
-                "-shortest",
                 "-movflags",
                 "+faststart",
                 final_out,
@@ -194,37 +195,6 @@ def _concat_segments_and_mux(
         )
         audio_hash = audio_stream_sha256(cfg, final_out)
         audio_verified = audio_hash == expected_audio_hash
-        if not audio_verified:
-            logger.warning(
-                "Muxed audio stream hash differed (%s != %s); retrying without -shortest",
-                audio_hash,
-                expected_audio_hash,
-            )
-            run_cmd(
-                [
-                    cfg.ffmpeg_bin,
-                    "-v",
-                    "error",
-                    "-y",
-                    "-i",
-                    video_only_out,
-                    "-i",
-                    audio_master,
-                    "-map",
-                    "0:v:0",
-                    "-map",
-                    "1:a:0",
-                    "-c:v",
-                    "copy",
-                    "-c:a",
-                    "copy",
-                    "-movflags",
-                    "+faststart",
-                    final_out,
-                ]
-            )
-            audio_hash = audio_stream_sha256(cfg, final_out)
-            audio_verified = audio_hash == expected_audio_hash
     else:
         run_cmd(
             [

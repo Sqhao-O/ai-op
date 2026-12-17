@@ -178,6 +178,7 @@ class ComfyConfig:
     retry_backoff_sec: float = 3.0
     # Model checkpoints
     h3_unet: str = "minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors"
+    h3_fl2va_unet: str = ""  # Optional separate FL2VA/I2VA checkpoint (defaults to h3_unet)
     h3_clip: str = "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
     h3_video_vae: str = "minimax_h3_video_vae_fp16.safetensors"
     h3_audio_vae: str = "minimax_h3_audio_vae_fp32.safetensors"
@@ -282,6 +283,7 @@ class RuntimeConfig:
                 max_retries=int(_env("COMFYUI_MAX_RETRIES", comfy_cfg.get("max_retries", 5))),
                 retry_backoff_sec=float(_env("COMFYUI_RETRY_BACKOFF_SEC", comfy_cfg.get("retry_backoff_sec", 3.0))),
                 h3_unet=str(_env("H3_UNET_MODEL", comfy_cfg.get("h3_unet", "minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors"))),
+                h3_fl2va_unet=str(_env("H3_FL2VA_UNET_MODEL", comfy_cfg.get("h3_fl2va_unet", ""))),
                 h3_clip=str(_env("H3_CLIP_MODEL", comfy_cfg.get("h3_clip", "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"))),
                 h3_video_vae=str(_env("H3_VIDEO_VAE", comfy_cfg.get("h3_video_vae", "minimax_h3_video_vae_fp16.safetensors"))),
                 h3_audio_vae=str(_env("H3_AUDIO_VAE", comfy_cfg.get("h3_audio_vae", "minimax_h3_audio_vae_fp32.safetensors"))),
